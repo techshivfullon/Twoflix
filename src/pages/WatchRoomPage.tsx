@@ -499,6 +499,11 @@ export function WatchRoomPage() {
           payload as { senderId: string; senderName?: string }
         );
       })
+      .on('broadcast', { event: 'rtc-ready' }, ({ payload }) => {
+        rtcHandlersRef.current.handleReadySignal(
+          payload as { senderId: string; senderName?: string }
+        );
+      })
       .on('broadcast', { event: 'rtc-offer' }, ({ payload }) => {
         rtcHandlersRef.current.handleOfferSignal(
           payload as {
