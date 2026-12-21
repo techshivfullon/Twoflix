@@ -21,6 +21,7 @@ import {
   Mic,
   PanelRightClose,
   PanelRightOpen,
+  PhoneIncoming,
   Play,
   Radio,
   RefreshCw,
@@ -54,6 +55,8 @@ import {
   type YouTubePlayerHandle,
 } from '../components/YouTubeSyncPlayer';
 import { AudioMessagePlayer } from '../components/AudioMessagePlayer';
+import { VideoCallOverlay } from '../components/VideoCallOverlay';
+import { useWebRTCCall } from '../hooks/useWebRTCCall';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { StatusBanner } from '../components/SupabaseNotice';
@@ -183,6 +186,25 @@ export function WatchRoomPage() {
   const channelRef = useRef<RealtimeChannel | null>(null);
   const suppressBroadcastUntilRef = useRef<number>(0);
   const lastPlaybackPersistRef = useRef<number>(0);
+
+  // Native WebRTC 1-on-1 video call signaling over the room channel
+  const handleCallNotify = useCallback(
+    (msg: string) => {
+      showToast({ variant: 'info', title: 'Video Call', message: msg });
+    },
+    [showToast]
+  );
+
+  const rtcCall = useWebRTCCall({
+    channelRef,
+    userId: user?.id,
+    username: myUsername,
+    onNotify: handleCallNotify,
+  });
+
+  // Ref keeps Realtime subscriptions stable when call state changes
+  const rtcHandlersRef = useRef(rtcCall);
+  rtcHandlersRef.current = rtcCall;
 
   const isHost = Boolean(room && user && room.host_id === user.id);
 
@@ -471,6 +493,35 @@ export function WatchRoomPage() {
       .on('broadcast', { event: 'reaction' }, ({ payload }) => {
         const data = payload as { emoji: string };
         if (data?.emoji) triggerLocalReaction(data.emoji);
+      })
+      .on('broadcast', { event: 'rtc-call-start' }, ({ payload }) => {
+        rtcHandlersRef.current.handleCallStartSignal(
+          payload as { senderId: string; senderName?: string }
+        );
+      })
+      .on('broadcast', { event: 'rtc-offer' }, ({ payload }) => {
+        rtcHandlersRef.current.handleOfferSignal(
+          payload as {
+            senderId: string;
+            senderName?: string;
+            sdp: RTCSessionDescriptionInit;
+          }
+        );
+      })
+      .on('broadcast', { event: 'rtc-answer' }, ({ payload }) => {
+        rtcHandlersRef.current.handleAnswerSignal(
+          payload as { senderId: string; sdp: RTCSessionDescriptionInit }
+        );
+      })
+      .on('broadcast', { event: 'rtc-ice-candidate' }, ({ payload }) => {
+        rtcHandlersRef.current.handleIceCandidateSignal(
+          payload as { senderId: string; candidate: RTCIceCandidateInit }
+        );
+      })
+      .on('broadcast', { event: 'rtc-call-end' }, ({ payload }) => {
+        rtcHandlersRef.current.handleCallEndSignal(
+          payload as { senderId: string }
+        );
       })
       .on(
         'postgres_changes',
@@ -1071,7 +1122,42 @@ export function WatchRoomPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+          {rtcCall.status === 'incoming' ? (
+            <button
+              type="button"
+              onClick={rtcCall.joinCall}
+              className="inline-flex items-center gap-1.5 rounded-lg glow-rose-btn px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white cursor-pointer whitespace-nowrap animate-pulse"
+            >
+              <PhoneIncoming className="h-3.5 w-3.5 shrink-0" />
+              <span>Join Call</span>
+            </button>
+          ) : rtcCall.status === 'idle' ? (
+            <button
+              type="button"
+              onClick={rtcCall.startCall}
+              title="Start 1-on-1 video call"
+              aria-label="Start Video Call"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-pink-300/30 bg-pink-500/12 hover:bg-pink-500/22 px-2.5 py-1.5 text-xs font-medium text-pink-100 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Video className="h-3.5 w-3.5 shrink-0 text-pink-300" />
+              <span className="hidden sm:inline">Start Video Call</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={rtcCall.endCall}
+              title="End video call"
+              aria-label="End video call"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span className="hidden sm:inline">
+                {rtcCall.status === 'connected' ? 'In Call' : 'Calling…'}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => handleCopy(room.code, 'code')}
@@ -1514,6 +1600,26 @@ export function WatchRoomPage() {
           </aside>
         )}
       </div>
+
+      {/* Draggable / Corner-Docked Native WebRTC 1-on-1 Video Call Overlay */}
+      <VideoCallOverlay
+        status={rtcCall.status}
+        partnerName={
+          rtcCall.callerName ||
+          onlineMembers.find((m) => m.userId !== user?.id)?.username ||
+          'Partner'
+        }
+        localStream={rtcCall.localStream}
+        remoteStream={rtcCall.remoteStream}
+        micEnabled={rtcCall.micEnabled}
+        cameraEnabled={rtcCall.cameraEnabled}
+        error={rtcCall.error}
+        onToggleMic={rtcCall.toggleMic}
+        onToggleCamera={rtcCall.toggleCamera}
+        onEndCall={rtcCall.endCall}
+        onJoinCall={rtcCall.joinCall}
+        onDismissError={rtcCall.dismissError}
+      />
     </div>
   );
 }
