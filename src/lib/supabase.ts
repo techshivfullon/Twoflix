@@ -37,42 +37,10 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
-const urlMissing = !rawUrl;
-const urlIsPlaceholder = !urlMissing && isPlaceholderValue(rawUrl);
-const urlInvalid = !urlMissing && !urlIsPlaceholder && !isValidHttpUrl(rawUrl);
-
-const keyMissing = !resolvedKey;
-const keyIsPlaceholder = !keyMissing && isPlaceholderValue(resolvedKey);
-
 export const isSupabaseConfigured: boolean =
-  !urlMissing &&
-  !urlIsPlaceholder &&
-  !urlInvalid &&
-  !keyMissing &&
-  !keyIsPlaceholder;
-
-if (!isSupabaseConfigured && typeof window !== 'undefined') {
-  console.warn('[TwoFlix Supabase Diagnostics]', {
-    VITE_SUPABASE_URL: urlMissing
-      ? 'missing'
-      : urlIsPlaceholder
-      ? 'placeholder'
-      : urlInvalid
-      ? 'invalid-url'
-      : 'ok',
-    VITE_SUPABASE_ANON_KEY: rawAnonKey
-      ? isPlaceholderValue(rawAnonKey)
-        ? 'placeholder'
-        : 'present'
-      : 'missing',
-    VITE_SUPABASE_PUBLISHABLE_KEY: rawPublishableKey
-      ? isPlaceholderValue(rawPublishableKey)
-        ? 'placeholder'
-        : 'present'
-      : 'missing',
-    hint: 'On Vercel, VITE_* variables must be set for Production and require a new deployment to take effect.',
-  });
-}
+  !isPlaceholderValue(rawUrl) &&
+  !isPlaceholderValue(resolvedKey) &&
+  isValidHttpUrl(rawUrl);
 
 export const supabaseConfigReason: string | null = isSupabaseConfigured
   ? null

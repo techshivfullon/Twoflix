@@ -186,8 +186,43 @@ create table if not exists public.room_messages (
   sender_id uuid not null references auth.users (id) on delete cascade,
   sender_name text not null check (char_length(trim(sender_name)) between 1 and 40),
   body text not null check (char_length(trim(body)) between 1 and 500),
+  message_type text not null default 'text' check (message_type in ('text', 'audio')),
+  audio_url text,
+  audio_duration_sec integer check (audio_duration_sec is null or (audio_duration_sec >= 0 and audio_duration_sec <= 65)),
+  seen_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+-- Safe migrations for existing installations
+alter table public.room_messages
+  add column if not exists message_type text not null default 'text';
+alter table public.room_messages
+  add column if not exists audio_url text;
+alter table public.room_messages
+  add column if not exists audio_duration_sec integer;
+alter table public.room_messages
+  add column if not exists seen_at timestamptz;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'room_messages_message_type_check'
+  ) then
+    alter table public.room_messages
+      add constraint room_messages_message_type_check
+      check (message_type in ('text', 'audio'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'room_messages_audio_duration_check'
+  ) then
+    alter table public.room_messages
+      add constraint room_messages_audio_duration_check
+      check (audio_duration_sec is null or (audio_duration_sec >= 0 and audio_duration_sec <= 65));
+  end if;
+end $$;
 
 create index if not exists room_messages_room_created_idx
   on public.room_messages (room_id, created_at asc);
@@ -197,6 +232,7 @@ alter table public.room_messages force row level security;
 
 drop policy if exists "room_messages_select_authenticated" on public.room_messages;
 drop policy if exists "room_messages_insert_own" on public.room_messages;
+drop policy if exists "room_messages_update_seen" on public.room_messages;
 drop policy if exists "room_messages_delete_own_or_host" on public.room_messages;
 
 -- Authenticated users in a room can view messages
@@ -220,6 +256,24 @@ create policy "room_messages_insert_own"
     )
   );
 
+-- Recipients (non-senders) can mark messages as seen
+create policy "room_messages_update_seen"
+  on public.room_messages for update to authenticated
+  using (
+    auth.uid() <> sender_id
+    and exists (
+      select 1 from public.rooms r
+      where r.id = room_messages.room_id
+    )
+  )
+  with check (
+    auth.uid() <> sender_id
+    and exists (
+      select 1 from public.rooms r
+      where r.id = room_messages.room_id
+    )
+  );
+
 -- Senders or the room host can delete a message
 create policy "room_messages_delete_own_or_host"
   on public.room_messages for delete to authenticated
@@ -232,7 +286,39 @@ create policy "room_messages_delete_own_or_host"
   );
 
 revoke all on public.room_messages from anon;
-grant select, insert, delete on public.room_messages to authenticated;
+grant select, insert, update, delete on public.room_messages to authenticated;
+
+-- ============================================================================
+-- 3B. SUPABASE STORAGE BUCKET FOR VOICE NOTES
+-- ============================================================================
+insert into storage.buckets (id, name, public)
+values ('voice-notes', 'voice-notes', true)
+on conflict (id) do nothing;
+
+drop policy if exists "voice_notes_select_public" on storage.objects;
+drop policy if exists "voice_notes_insert_authenticated" on storage.objects;
+drop policy if exists "voice_notes_delete_own" on storage.objects;
+
+-- Anyone with the room's audio URL can play voice notes
+create policy "voice_notes_select_public"
+  on storage.objects for select
+  using (bucket_id = 'voice-notes');
+
+-- Authenticated users can upload voice notes inside voice-notes/
+create policy "voice_notes_insert_authenticated"
+  on storage.objects for insert to authenticated
+  with check (
+    bucket_id = 'voice-notes'
+    and owner = auth.uid()
+  );
+
+-- Users can delete their own voice notes
+create policy "voice_notes_delete_own"
+  on storage.objects for delete to authenticated
+  using (
+    bucket_id = 'voice-notes'
+    and owner = auth.uid()
+  );
 
 -- ============================================================================
 -- 4. ENABLE REALTIME FOR ROOMS & CHAT (idempotent)

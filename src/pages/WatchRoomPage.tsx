@@ -11,18 +11,21 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import {
   ArrowLeft,
   Check,
+  CheckCheck,
   Clock,
   Copy,
   HardDrive,
   Info,
   Link2,
   Loader2,
+  Mic,
   PanelRightClose,
   PanelRightOpen,
   Play,
   Radio,
   RefreshCw,
   Send,
+  Trash2,
   Users,
   Video,
 } from 'lucide-react';
@@ -34,10 +37,12 @@ import {
   fetchRoomMessages,
   formatRoomCode,
   getInviteUrl,
+  markRoomMessagesSeen,
   normalizeRoomCode,
   sendRoomMessage,
   updateRoomPlayback,
   updateRoomVideo,
+  uploadVoiceNote,
 } from '../lib/rooms';
 import {
   formatDurationFromSeconds,
@@ -48,6 +53,7 @@ import {
   YouTubeSyncPlayer,
   type YouTubePlayerHandle,
 } from '../components/YouTubeSyncPlayer';
+import { AudioMessagePlayer } from '../components/AudioMessagePlayer';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
 import { StatusBanner } from '../components/SupabaseNotice';
@@ -68,6 +74,33 @@ interface PlaybackBroadcastPayload {
   timeSec: number;
   isPlaying: boolean;
   senderId: string;
+}
+
+const MAX_VOICE_SECONDS = 60;
+
+interface RecordedAudioClip {
+  blob: Blob;
+  mimeType: string;
+  extension: string;
+  durationSec: number;
+}
+
+function getSupportedAudioFormat(): { mimeType: string; extension: string } {
+  if (typeof MediaRecorder === 'undefined') {
+    return { mimeType: 'audio/webm', extension: 'webm' };
+  }
+  const candidates: Array<{ mimeType: string; extension: string }> = [
+    { mimeType: 'audio/webm;codecs=opus', extension: 'webm' },
+    { mimeType: 'audio/webm', extension: 'webm' },
+    { mimeType: 'audio/ogg;codecs=opus', extension: 'ogg' },
+    { mimeType: 'audio/mp4', extension: 'mp4' },
+  ];
+  for (const candidate of candidates) {
+    if (MediaRecorder.isTypeSupported?.(candidate.mimeType)) {
+      return candidate;
+    }
+  }
+  return { mimeType: '', extension: 'webm' };
 }
 
 export function WatchRoomPage() {
@@ -109,6 +142,34 @@ export function WatchRoomPage() {
   const [sendingChat, setSendingChat] = useState(false);
   const [chatError, setChatError] = useState('');
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  // Typing indicator state
+  const [typingPartner, setTypingPartner] = useState<string | null>(null);
+  const typingStopTimerRef = useRef<number | null>(null);
+  const lastTypingEmitRef = useRef<number>(0);
+  const partnerTypingTimeoutRef = useRef<number | null>(null);
+
+  // Read-receipt tracking
+  const [isTabVisible, setIsTabVisible] = useState<boolean>(
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible'
+  );
+  const markingSeenIdsRef = useRef<Set<string>>(new Set());
+
+  // Voice note recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [recordedClip, setRecordedClip] = useState<RecordedAudioClip | null>(null);
+  const [uploadingVoice, setUploadingVoice] = useState(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordingSecRef = useRef<number>(0);
+  const pendingVoiceActionRef = useRef<'discard' | 'send' | 'keep'>('keep');
+  const activeAudioFormatRef = useRef<{ mimeType: string; extension: string }>({
+    mimeType: 'audio/webm',
+    extension: 'webm',
+  });
 
   // Realtime Presence
   const [onlineMembers, setOnlineMembers] = useState<RoomPresenceUser[]>([]);
@@ -188,10 +249,83 @@ export function WatchRoomPage() {
     loadRoomData();
   }, [loadRoomData]);
 
-  // Auto-scroll chat
+  // Auto-scroll chat when new messages arrive or partner starts typing
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages]);
+  }, [messages, typingPartner]);
+
+  // Track browser tab visibility for accurate Seen receipts
+  useEffect(() => {
+    const handleVisibility = () => {
+      setIsTabVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, []);
+
+  // Mark incoming partner messages as seen when user is actively viewing the room
+  useEffect(() => {
+    if (!room || !user || !panelOpen || !isTabVisible) return;
+
+    const unreadIds = messages
+      .filter(
+        (m) =>
+          m.sender_id !== user.id &&
+          !m.seen_at &&
+          !markingSeenIdsRef.current.has(m.id)
+      )
+      .map((m) => m.id);
+
+    if (unreadIds.length === 0) return;
+
+    unreadIds.forEach((msgId) => markingSeenIdsRef.current.add(msgId));
+
+    markRoomMessagesSeen({
+      roomId: room.id,
+      currentUserId: user.id,
+      messageIds: unreadIds,
+    }).then(({ seenAt, error }) => {
+      if (error || !seenAt) {
+        unreadIds.forEach((msgId) => markingSeenIdsRef.current.delete(msgId));
+        return;
+      }
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          unreadIds.includes(m.id) ? { ...m, seen_at: seenAt } : m
+        )
+      );
+
+      channelRef.current?.send({
+        type: 'broadcast',
+        event: 'messages_seen',
+        payload: {
+          messageIds: unreadIds,
+          seenAt,
+          readerId: user.id,
+        },
+      });
+    });
+  }, [messages, room, user, panelOpen, isTabVisible]);
+
+  // Clean up typing & voice recording resources on unmount
+  useEffect(() => {
+    return () => {
+      if (typingStopTimerRef.current) window.clearTimeout(typingStopTimerRef.current);
+      if (partnerTypingTimeoutRef.current) window.clearTimeout(partnerTypingTimeoutRef.current);
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      pendingVoiceActionRef.current = 'discard';
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    };
+  }, []);
 
   // Supabase Realtime channel (Presence + Broadcast + Postgres Changes)
   useEffect(() => {
@@ -288,7 +422,51 @@ export function WatchRoomPage() {
         });
       })
       .on('broadcast', { event: 'chat_message' }, ({ payload }) => {
-        appendUniqueMessage(payload as RoomChatMessage);
+        const incoming = payload as RoomChatMessage;
+        appendUniqueMessage(incoming);
+        if (incoming.sender_id !== user.id) {
+          setTypingPartner(null);
+          if (partnerTypingTimeoutRef.current) {
+            window.clearTimeout(partnerTypingTimeoutRef.current);
+          }
+        }
+      })
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        const data = payload as {
+          userId: string;
+          username: string;
+          isTyping: boolean;
+        };
+        if (!data || data.userId === user.id) return;
+
+        if (partnerTypingTimeoutRef.current) {
+          window.clearTimeout(partnerTypingTimeoutRef.current);
+          partnerTypingTimeoutRef.current = null;
+        }
+
+        if (data.isTyping) {
+          setTypingPartner(data.username || 'Partner');
+          partnerTypingTimeoutRef.current = window.setTimeout(() => {
+            setTypingPartner(null);
+          }, 3200);
+        } else {
+          setTypingPartner(null);
+        }
+      })
+      .on('broadcast', { event: 'messages_seen' }, ({ payload }) => {
+        const data = payload as {
+          messageIds: string[];
+          seenAt: string;
+          readerId: string;
+        };
+        if (!data || data.readerId === user.id || !Array.isArray(data.messageIds)) {
+          return;
+        }
+        setMessages((prev) =>
+          prev.map((m) =>
+            data.messageIds.includes(m.id) ? { ...m, seen_at: data.seenAt } : m
+          )
+        );
       })
       .on('broadcast', { event: 'reaction' }, ({ payload }) => {
         const data = payload as { emoji: string };
@@ -303,7 +481,28 @@ export function WatchRoomPage() {
           filter: `room_id=eq.${room.id}`,
         },
         (payload) => {
-          appendUniqueMessage(payload.new as RoomChatMessage);
+          const inserted = payload.new as RoomChatMessage;
+          appendUniqueMessage(inserted);
+          if (inserted.sender_id !== user.id) {
+            setTypingPartner(null);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'room_messages',
+          filter: `room_id=eq.${room.id}`,
+        },
+        (payload) => {
+          const updated = payload.new as RoomChatMessage;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === updated.id ? { ...m, seen_at: updated.seen_at } : m
+            )
+          );
         }
       )
       .on(
@@ -498,12 +697,62 @@ export function WatchRoomPage() {
     });
   };
 
+  // Emit throttled typing events with a 2.5s inactivity stop timer
+  const emitTyping = useCallback(
+    (isTyping: boolean) => {
+      if (!user || !channelRef.current) return;
+      channelRef.current.send({
+        type: 'broadcast',
+        event: 'typing',
+        payload: {
+          userId: user.id,
+          username: myUsername,
+          isTyping,
+        },
+      });
+    },
+    [user, myUsername]
+  );
+
+  const handleChatInputChange = (value: string) => {
+    setChatInput(value);
+
+    if (typingStopTimerRef.current) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+
+    if (!value.trim()) {
+      emitTyping(false);
+      lastTypingEmitRef.current = 0;
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastTypingEmitRef.current > 1200) {
+      emitTyping(true);
+      lastTypingEmitRef.current = now;
+    }
+
+    typingStopTimerRef.current = window.setTimeout(() => {
+      emitTyping(false);
+      lastTypingEmitRef.current = 0;
+    }, 2500);
+  };
+
   // Chat submit
   const handleSendChat = async (event: FormEvent) => {
     event.preventDefault();
     if (!room || !user) return;
     const text = chatInput.trim();
     if (!text) return;
+
+    if (typingStopTimerRef.current) {
+      window.clearTimeout(typingStopTimerRef.current);
+      typingStopTimerRef.current = null;
+    }
+    emitTyping(false);
+    lastTypingEmitRef.current = 0;
 
     setChatInput('');
     setChatError('');
@@ -514,6 +763,7 @@ export function WatchRoomPage() {
       senderId: user.id,
       senderName: myUsername,
       body: text,
+      messageType: 'text',
     });
     setSendingChat(false);
 
@@ -529,6 +779,200 @@ export function WatchRoomPage() {
       event: 'chat_message',
       payload: message,
     });
+  };
+
+  // Upload and insert a voice note clip
+  const sendAudioClip = useCallback(
+    async (clip: RecordedAudioClip) => {
+      if (!room || !user) return;
+      setChatError('');
+      setUploadingVoice(true);
+
+      const { url, error: uploadError } = await uploadVoiceNote({
+        roomCode: room.code,
+        userId: user.id,
+        blob: clip.blob,
+        mimeType: clip.mimeType,
+        extension: clip.extension,
+      });
+
+      if (uploadError || !url) {
+        setUploadingVoice(false);
+        setChatError(uploadError ?? 'Failed to upload voice note.');
+        showToast({
+          variant: 'error',
+          title: 'Voice note upload failed',
+          message: uploadError,
+        });
+        return;
+      }
+
+      const { message, error: msgError } = await sendRoomMessage({
+        roomId: room.id,
+        senderId: user.id,
+        senderName: myUsername,
+        body: 'Voice note',
+        messageType: 'audio',
+        audioUrl: url,
+        audioDurationSec: Math.max(1, clip.durationSec),
+      });
+
+      setUploadingVoice(false);
+      setRecordedClip(null);
+      setRecordingSec(0);
+      recordingSecRef.current = 0;
+
+      if (msgError || !message) {
+        setChatError(msgError ?? 'Failed to send voice note.');
+        return;
+      }
+
+      appendUniqueMessage(message);
+      channelRef.current?.send({
+        type: 'broadcast',
+        event: 'chat_message',
+        payload: message,
+      });
+    },
+    [room, user, myUsername, appendUniqueMessage, showToast]
+  );
+
+  const stopStreamTracks = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+  };
+
+  const handleStartRecording = async () => {
+    if (typeof window === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast({
+        variant: 'warning',
+        title: 'Voice notes unsupported',
+        message: 'Your browser does not support audio recording via MediaRecorder.',
+      });
+      return;
+    }
+
+    setChatError('');
+    setRecordedClip(null);
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const format = getSupportedAudioFormat();
+      activeAudioFormatRef.current = format;
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      recordingSecRef.current = 0;
+      pendingVoiceActionRef.current = 'keep';
+      setRecordingSec(0);
+
+      const recorder = format.mimeType
+        ? new MediaRecorder(stream, { mimeType: format.mimeType })
+        : new MediaRecorder(stream);
+
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        stopStreamTracks();
+        setIsRecording(false);
+        const action = pendingVoiceActionRef.current;
+        pendingVoiceActionRef.current = 'keep';
+
+        if (action === 'discard') {
+          audioChunksRef.current = [];
+          setRecordedClip(null);
+          setRecordingSec(0);
+          recordingSecRef.current = 0;
+          return;
+        }
+
+        const resolvedMime =
+          activeAudioFormatRef.current.mimeType ||
+          recorder.mimeType ||
+          'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: resolvedMime });
+        audioChunksRef.current = [];
+
+        if (blob.size < 200) {
+          showToast({
+            variant: 'warning',
+            title: 'Recording too short',
+            message: 'Hold a little longer before sending your voice note.',
+          });
+          setRecordingSec(0);
+          recordingSecRef.current = 0;
+          return;
+        }
+
+        const clip: RecordedAudioClip = {
+          blob,
+          mimeType: resolvedMime,
+          extension: activeAudioFormatRef.current.extension,
+          durationSec: Math.min(MAX_VOICE_SECONDS, Math.max(1, recordingSecRef.current)),
+        };
+
+        if (action === 'send') {
+          sendAudioClip(clip);
+        } else {
+          setRecordedClip(clip);
+        }
+      };
+
+      recorder.start(250);
+      setIsRecording(true);
+
+      recordTimerRef.current = window.setInterval(() => {
+        recordingSecRef.current += 1;
+        setRecordingSec(recordingSecRef.current);
+        if (recordingSecRef.current >= MAX_VOICE_SECONDS) {
+          // Auto-stop at 60s and let user review/send
+          if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+            pendingVoiceActionRef.current = 'keep';
+            mediaRecorderRef.current.stop();
+          }
+        }
+      }, 1000);
+    } catch {
+      stopStreamTracks();
+      showToast({
+        variant: 'error',
+        title: 'Microphone access denied',
+        message: 'Allow microphone permissions in your browser to record a voice note.',
+      });
+    }
+  };
+
+  const handleCancelVoice = () => {
+    if (isRecording && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      pendingVoiceActionRef.current = 'discard';
+      mediaRecorderRef.current.stop();
+    } else {
+      stopStreamTracks();
+      setIsRecording(false);
+      setRecordedClip(null);
+      setRecordingSec(0);
+      recordingSecRef.current = 0;
+    }
+  };
+
+  const handleSendVoice = () => {
+    if (recordedClip) {
+      sendAudioClip(recordedClip);
+      return;
+    }
+    if (isRecording && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      pendingVoiceActionRef.current = 'send';
+      mediaRecorderRef.current.stop();
+    }
   };
 
   const handleSendReaction = (emoji: string) => {
@@ -900,65 +1344,173 @@ export function WatchRoomPage() {
                   No messages yet. Say hello to your partner.
                 </p>
               ) : (
-                messages.map((msg) => {
-                  const isMe = msg.sender_id === user?.id;
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex flex-col gap-0.5 ${
-                        isMe ? 'items-end' : 'items-start'
-                      }`}
-                    >
-                      <span className="text-[10px] text-[#9482a3] px-1">
-                        {isMe ? 'You' : msg.sender_name} ·{' '}
-                        {new Date(msg.created_at).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+                (() => {
+                  const latestMyMessageId = [...messages]
+                    .reverse()
+                    .find((m) => m.sender_id === user?.id)?.id;
+
+                  return messages.map((msg) => {
+                    const isMe = msg.sender_id === user?.id;
+                    const isAudio =
+                      msg.message_type === 'audio' && Boolean(msg.audio_url);
+                    const isLatestMine = isMe && msg.id === latestMyMessageId;
+
+                    return (
                       <div
-                        className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm leading-relaxed break-words ${
-                          isMe
-                            ? 'bg-gradient-to-br from-pink-500/85 to-rose-700/85 text-white rounded-br-sm'
-                            : 'bg-[#1f152b] text-[#efe4f5] border border-white/8 rounded-bl-sm'
+                        key={msg.id}
+                        className={`flex flex-col gap-0.5 ${
+                          isMe ? 'items-end' : 'items-start'
                         }`}
                       >
-                        {msg.body}
+                        <span className="text-[10px] text-[#9482a3] px-1">
+                          {isMe ? 'You' : msg.sender_name} ·{' '}
+                          {new Date(msg.created_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm leading-relaxed break-words ${
+                            isMe
+                              ? 'bg-gradient-to-br from-pink-500/85 to-rose-700/85 text-white rounded-br-sm'
+                              : 'bg-[#1f152b] text-[#efe4f5] border border-white/8 rounded-bl-sm'
+                          }`}
+                        >
+                          {isAudio && msg.audio_url ? (
+                            <AudioMessagePlayer
+                              src={msg.audio_url}
+                              durationSec={msg.audio_duration_sec}
+                              isMe={isMe}
+                            />
+                          ) : (
+                            msg.body
+                          )}
+                        </div>
+                        {isLatestMine && (
+                          <span className="inline-flex items-center gap-1 px-1 text-[10px] text-[#9d8aaa]">
+                            {msg.seen_at ? (
+                              <>
+                                <CheckCheck className="h-3 w-3 text-pink-300" />
+                                <span className="text-pink-200/90">Seen</span>
+                              </>
+                            ) : (
+                              <>
+                                <Check className="h-3 w-3 text-[#8e7ca0]" />
+                                <span>Sent</span>
+                              </>
+                            )}
+                          </span>
+                        )}
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  });
+                })()
               )}
               <div ref={chatEndRef} />
             </div>
 
-            {/* Chat Composer */}
-            <form
-              onSubmit={handleSendChat}
-              className="shrink-0 p-3 border-t border-white/8 flex items-center gap-2"
-            >
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(event) => setChatInput(event.target.value)}
-                placeholder="Write a message…"
-                aria-label="Send chat message"
-                maxLength={500}
-                className="flex-1 min-w-0 rounded-xl bg-[#140d1c] px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-[#7f6d8f] border border-white/12 focus:border-pink-400/60 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={sendingChat || !chatInput.trim()}
-                aria-label="Send message"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl glow-rose-btn text-white disabled:opacity-45 cursor-pointer"
+            {/* Typing Indicator Pill */}
+            {typingPartner && (
+              <div className="shrink-0 px-3.5 pb-1.5">
+                <div className="inline-flex items-center gap-2 rounded-full border border-pink-300/20 bg-pink-500/10 px-3 py-1 text-[11px] text-pink-200">
+                  <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                    <span className="h-1.5 w-1.5 rounded-full bg-pink-300 animate-bounce [animation-delay:0ms]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-pink-300 animate-bounce [animation-delay:150ms]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-pink-300 animate-bounce [animation-delay:300ms]" />
+                  </span>
+                  <span>{typingPartner} is typing…</span>
+                </div>
+              </div>
+            )}
+
+            {/* Chat Composer / Voice Recorder */}
+            {isRecording || recordedClip || uploadingVoice ? (
+              <div className="shrink-0 p-3 border-t border-white/8 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelVoice}
+                  disabled={uploadingVoice}
+                  aria-label="Cancel voice note"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-[#cbbcd6] hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-45 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+
+                <div className="flex-1 min-w-0 flex items-center justify-between gap-2 rounded-xl border border-pink-300/25 bg-pink-500/10 px-3 py-2.5 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        uploadingVoice
+                          ? 'bg-amber-300 animate-pulse'
+                          : isRecording
+                          ? 'bg-rose-400 animate-pulse'
+                          : 'bg-pink-300'
+                      }`}
+                    />
+                    <span className="truncate text-pink-100 font-medium">
+                      {uploadingVoice
+                        ? 'Sending voice note…'
+                        : isRecording
+                        ? 'Recording…'
+                        : 'Ready to send'}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] text-pink-200 shrink-0">
+                    {formatDurationFromSeconds(recordedClip?.durationSec ?? recordingSec)} / 01:00
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSendVoice}
+                  disabled={uploadingVoice}
+                  aria-label="Send voice note"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl glow-rose-btn text-white disabled:opacity-45 cursor-pointer"
+                >
+                  {uploadingVoice ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleSendChat}
+                className="shrink-0 p-3 border-t border-white/8 flex items-center gap-2"
               >
-                {sendingChat ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-              </button>
-            </form>
+                <button
+                  type="button"
+                  onClick={handleStartRecording}
+                  title="Record voice note (max 60s)"
+                  aria-label="Record voice note"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-[#cbbcd6] hover:border-pink-300/45 hover:bg-pink-500/15 hover:text-pink-100 transition-colors cursor-pointer"
+                >
+                  <Mic className="h-4 w-4" />
+                </button>
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(event) => handleChatInputChange(event.target.value)}
+                  placeholder="Write a message…"
+                  aria-label="Send chat message"
+                  maxLength={500}
+                  className="flex-1 min-w-0 rounded-xl bg-[#140d1c] px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-[#7f6d8f] border border-white/12 focus:border-pink-400/60 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={sendingChat || !chatInput.trim()}
+                  aria-label="Send message"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl glow-rose-btn text-white disabled:opacity-45 cursor-pointer"
+                >
+                  {sendingChat ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                </button>
+              </form>
+            )}
           </aside>
         )}
       </div>

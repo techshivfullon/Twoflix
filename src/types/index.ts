@@ -48,12 +48,18 @@ export interface WatchRoomRecord {
   updated_at?: string;
 }
 
+export type ChatMessageType = 'text' | 'audio';
+
 export interface RoomChatMessage {
   id: string;
   room_id: string;
   sender_id: string;
   sender_name: string;
   body: string;
+  message_type?: ChatMessageType;
+  audio_url?: string | null;
+  audio_duration_sec?: number | null;
+  seen_at?: string | null;
   created_at: string;
 }
 
