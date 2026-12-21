@@ -3,7 +3,13 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 function cleanEnvValue(value: string | undefined): string {
   if (!value) return '';
   // Trim whitespace and accidental surrounding quotes pasted in hosting dashboards
-  return value.trim().replace(/^["']|["']$/g, '').trim();
+  let cleaned = value.trim().replace(/^["']|["']$/g, '').trim();
+  // Unwrap accidental Markdown links like [https://...](https://...)
+  const markdownLinkMatch = cleaned.match(/^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/i);
+  if (markdownLinkMatch) {
+    cleaned = markdownLinkMatch[1].trim();
+  }
+  return cleaned;
 }
 
 const rawUrl = cleanEnvValue(import.meta.env.VITE_SUPABASE_URL);
