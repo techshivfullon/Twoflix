@@ -1,7 +1,15 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const rawUrl = import.meta.env.VITE_SUPABASE_URL?.trim() ?? '';
-const rawAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? '';
+function cleanEnvValue(value: string | undefined): string {
+  if (!value) return '';
+  // Trim whitespace and accidental surrounding quotes pasted in hosting dashboards
+  return value.trim().replace(/^["']|["']$/g, '').trim();
+}
+
+const rawUrl = cleanEnvValue(import.meta.env.VITE_SUPABASE_URL);
+const rawAnonKey = cleanEnvValue(import.meta.env.VITE_SUPABASE_ANON_KEY);
+const rawPublishableKey = cleanEnvValue(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY);
+const resolvedKey = rawAnonKey || rawPublishableKey;
 
 function isPlaceholderValue(value: string): boolean {
   if (!value) return true;
@@ -23,17 +31,49 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
+const urlMissing = !rawUrl;
+const urlIsPlaceholder = !urlMissing && isPlaceholderValue(rawUrl);
+const urlInvalid = !urlMissing && !urlIsPlaceholder && !isValidHttpUrl(rawUrl);
+
+const keyMissing = !resolvedKey;
+const keyIsPlaceholder = !keyMissing && isPlaceholderValue(resolvedKey);
+
 export const isSupabaseConfigured: boolean =
-  !isPlaceholderValue(rawUrl) &&
-  !isPlaceholderValue(rawAnonKey) &&
-  isValidHttpUrl(rawUrl);
+  !urlMissing &&
+  !urlIsPlaceholder &&
+  !urlInvalid &&
+  !keyMissing &&
+  !keyIsPlaceholder;
+
+if (!isSupabaseConfigured && typeof window !== 'undefined') {
+  console.warn('[TwoFlix Supabase Diagnostics]', {
+    VITE_SUPABASE_URL: urlMissing
+      ? 'missing'
+      : urlIsPlaceholder
+      ? 'placeholder'
+      : urlInvalid
+      ? 'invalid-url'
+      : 'ok',
+    VITE_SUPABASE_ANON_KEY: rawAnonKey
+      ? isPlaceholderValue(rawAnonKey)
+        ? 'placeholder'
+        : 'present'
+      : 'missing',
+    VITE_SUPABASE_PUBLISHABLE_KEY: rawPublishableKey
+      ? isPlaceholderValue(rawPublishableKey)
+        ? 'placeholder'
+        : 'present'
+      : 'missing',
+    hint: 'On Vercel, VITE_* variables must be set for Production and require a new deployment to take effect.',
+  });
+}
 
 export const supabaseConfigReason: string | null = isSupabaseConfigured
   ? null
-  : 'Supabase authentication is not configured yet. Copy .env.example to .env and add your VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then restart the dev server.';
+  : 'Supabase authentication is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY) to your environment variables, then redeploy or restart the dev server.';
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(rawUrl, rawAnonKey, {
+  ? createClient(rawUrl, resolvedKey, {
       auth: {
         autoRefreshToken: true,
         persistSession: true,
