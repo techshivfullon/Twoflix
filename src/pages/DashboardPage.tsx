@@ -15,6 +15,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWatchlist } from '../contexts/WatchlistContext';
 import { useToast } from '../contexts/ToastContext';
 import { deleteRoom, fetchMyRooms, formatRoomCode, getInviteUrl } from '../lib/rooms';
+import { detectVideoType } from '../lib/video';
 import { MOVIES } from '../data/movies';
 import { Button } from '../components/Button';
 import { Badge } from '../components/Badge';
@@ -154,16 +155,55 @@ export function DashboardPage({ onCreateRoom, onJoinRoom }: DashboardPageProps) 
                       {room.title}
                     </h3>
                     <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#b4a3c2]">
-                      {room.video_type === 'drive' ? (
-                        <HardDrive className="h-3 w-3 text-amber-300" />
-                      ) : (
-                        <Video className="h-3 w-3 text-pink-300" />
-                      )}
-                      {room.video_url
-                        ? room.video_type === 'drive'
-                          ? 'Google Drive'
-                          : 'YouTube'
-                        : 'No video selected yet'}
+                      {(() => {
+                        if (!room.video_url) {
+                          return (
+                            <>
+                              <Video className="h-3 w-3 text-pink-300" />
+                              No video selected yet
+                            </>
+                          );
+                        }
+                        const kind = detectVideoType(room.video_url);
+                        if (kind === 'gdrive') {
+                          return (
+                            <>
+                              <HardDrive className="h-3 w-3 text-amber-300" />
+                              Google Drive
+                            </>
+                          );
+                        }
+                        if (kind === 'hls') {
+                          return (
+                            <>
+                              <Video className="h-3 w-3 text-emerald-300" />
+                              HLS Stream (.m3u8)
+                            </>
+                          );
+                        }
+                        if (kind === 'direct') {
+                          return (
+                            <>
+                              <Video className="h-3 w-3 text-emerald-300" />
+                              Direct Video
+                            </>
+                          );
+                        }
+                        if (kind === 'iframe') {
+                          return (
+                            <>
+                              <Link2 className="h-3 w-3 text-amber-300" />
+                              Embedded Link
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            <Video className="h-3 w-3 text-pink-300" />
+                            YouTube
+                          </>
+                        );
+                      })()}
                     </p>
                   </div>
                   <span className="shrink-0 rounded-lg border border-pink-300/25 bg-pink-500/10 px-2.5 py-1 font-mono text-xs font-semibold text-pink-200">

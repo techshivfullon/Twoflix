@@ -14,6 +14,8 @@ import {
   CheckCheck,
   Clock,
   Copy,
+  ExternalLink,
+  Globe,
   HardDrive,
   Info,
   Link2,
@@ -53,6 +55,10 @@ import {
   YouTubeSyncPlayer,
   type YouTubePlayerHandle,
 } from '../components/YouTubeSyncPlayer';
+import {
+  DirectVideoPlayer,
+  type DirectVideoPlayerHandle,
+} from '../components/DirectVideoPlayer';
 import { AudioMessagePlayer } from '../components/AudioMessagePlayer';
 import { VideoCallOverlay } from '../components/VideoCallOverlay';
 import { useWebRTCCall } from '../hooks/useWebRTCCall';
@@ -182,6 +188,7 @@ export function WatchRoomPage() {
 
   // Player & anti-echo refs
   const ytPlayerRef = useRef<YouTubePlayerHandle | null>(null);
+  const directPlayerRef = useRef<DirectVideoPlayerHandle | null>(null);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const suppressBroadcastUntilRef = useRef<number>(0);
   const lastPlaybackPersistRef = useRef<number>(0);
@@ -367,17 +374,31 @@ export function WatchRoomPage() {
 
       suppressBroadcastUntilRef.current = Date.now() + 900;
 
-      const player = ytPlayerRef.current;
-      if (player) {
-        const localTime = player.getCurrentTime();
+      const ytPlayer = ytPlayerRef.current;
+      if (ytPlayer) {
+        const localTime = ytPlayer.getCurrentTime();
         if (Math.abs(localTime - payload.timeSec) > 1.5 || payload.action === 'seek') {
-          player.seekTo(payload.timeSec, true);
+          ytPlayer.seekTo(payload.timeSec, true);
         }
 
         if (payload.action === 'play' || payload.isPlaying) {
-          player.play();
+          ytPlayer.play();
         } else {
-          player.pause();
+          ytPlayer.pause();
+        }
+      }
+
+      const directPlayer = directPlayerRef.current;
+      if (directPlayer) {
+        const localTime = directPlayer.getCurrentTime();
+        if (Math.abs(localTime - payload.timeSec) > 1.2 || payload.action === 'seek') {
+          directPlayer.seekTo(payload.timeSec);
+        }
+
+        if (payload.action === 'play' || payload.isPlaying) {
+          directPlayer.play();
+        } else {
+          directPlayer.pause();
         }
       }
 
@@ -408,7 +429,7 @@ export function WatchRoomPage() {
       .on('broadcast', { event: 'video_change' }, ({ payload }) => {
         const updated = payload as {
           video_url: string;
-          video_type: 'youtube' | 'drive';
+          video_type: WatchRoomRecord['video_type'];
         };
         setRoom((prev) =>
           prev
@@ -423,13 +444,19 @@ export function WatchRoomPage() {
         );
         setSharedTimestamp(null);
         setVideoInput(updated.video_url);
+        const labelMap: Record<string, string> = {
+          youtube: 'YouTube video loaded and ready to sync.',
+          gdrive: 'Google Drive video loaded.',
+          drive: 'Google Drive video loaded.',
+          direct: 'Direct video loaded and ready to sync.',
+          hls: 'HLS stream (.m3u8) loaded and ready to sync.',
+          iframe: 'Embedded webpage video loaded.',
+        };
+        const detected = parseVideoUrl(updated.video_url).video?.type ?? updated.video_type;
         showToast({
           variant: 'info',
           title: 'Host changed the video',
-          message:
-            updated.video_type === 'drive'
-              ? 'Google Drive video loaded.'
-              : 'YouTube video loaded and ready to sync.',
+          message: labelMap[detected] ?? 'New video loaded.',
         });
       })
       .on('broadcast', { event: 'drive_timestamp' }, ({ payload }) => {
@@ -642,11 +669,54 @@ export function WatchRoomPage() {
     [room, user]
   );
 
-  // Manual "Sync Now" button for both YouTube & host re-sync
-  const handleManualSync = () => {
-    if (!room || !user) return;
+  // Direct / HLS HTML5 player sync handler -> Broadcast + persist to Supabase
+  const handleDirectSyncEvent = useCallback(
+    (action: 'play' | 'pause' | 'seek', currentTime: number) => {
+      if (!room || !user) return;
+      if (Date.now() < suppressBroadcastUntilRef.current) return;
 
-    if (room.video_type === 'youtube' && ytPlayerRef.current) {
+      const isPlaying =
+        action === 'play'
+          ? true
+          : action === 'pause'
+          ? false
+          : !(directPlayerRef.current?.isPaused() ?? true);
+
+      channelRef.current?.send({
+        type: 'broadcast',
+        event: 'playback',
+        payload: {
+          action,
+          timeSec: currentTime,
+          isPlaying,
+          senderId: user.id,
+        } satisfies PlaybackBroadcastPayload,
+      });
+
+      if (room.host_id === user.id) {
+        const now = Date.now();
+        if (now - lastPlaybackPersistRef.current > 700 || action === 'seek') {
+          lastPlaybackPersistRef.current = now;
+          updateRoomPlayback({
+            roomId: room.id,
+            isPlaying,
+            currentTimeSec: currentTime,
+          });
+        }
+      }
+
+      setRoom((prev) =>
+        prev ? { ...prev, is_playing: isPlaying, current_time_sec: currentTime } : prev
+      );
+    },
+    [room, user]
+  );
+
+  // Manual "Sync Now" button for YouTube, Direct, and HLS players
+  const handleManualSync = () => {
+    if (!room || !user || !parsedVideo) return;
+
+    if (parsedVideo.type === 'youtube' && ytPlayerRef.current) {
       if (isHost) {
         const currentTime = ytPlayerRef.current.getCurrentTime();
         const isPlaying = ytPlayerRef.current.getPlayerState() === 1;
@@ -679,6 +749,45 @@ export function WatchRoomPage() {
           title: `Jumped to ${formatDurationFromSeconds(room.current_time_sec)}`,
         });
       }
+      return;
+    }
+
+    if (
+      (parsedVideo.type === 'direct' || parsedVideo.type === 'hls') &&
+      directPlayerRef.current
+    ) {
+      if (isHost) {
+        const currentTime = directPlayerRef.current.getCurrentTime();
+        const isPlaying = !directPlayerRef.current.isPaused();
+        channelRef.current?.send({
+          type: 'broadcast',
+          event: 'playback',
+          payload: {
+            action: 'seek',
+            timeSec: currentTime,
+            isPlaying,
+            senderId: user.id,
+          } satisfies PlaybackBroadcastPayload,
+        });
+        updateRoomPlayback({
+          roomId: room.id,
+          isPlaying,
+          currentTimeSec: currentTime,
+        });
+        showToast({
+          variant: 'success',
+          title: `Synced partner to ${formatDurationFromSeconds(currentTime)}`,
+        });
+      } else {
+        suppressBroadcastUntilRef.current = Date.now() + 900;
+        directPlayerRef.current.seekTo(room.current_time_sec);
+        if (room.is_playing) directPlayerRef.current.play();
+        else directPlayerRef.current.pause();
+        showToast({
+          variant: 'info',
+          title: `Jumped to ${formatDurationFromSeconds(room.current_time_sec)}`,
+        });
+      }
     }
   };
 
@@ -690,7 +799,10 @@ export function WatchRoomPage() {
 
     const { video, error } = parseVideoUrl(videoInput);
     if (!video) {
-      setVideoError(error ?? 'Please paste a valid YouTube or Google Drive link.');
+      setVideoError(
+        error ??
+          'Please paste a valid YouTube, Google Drive, .mp4, .m3u8, or HTTPS video link.'
+      );
       return;
     }
 
@@ -714,12 +826,19 @@ export function WatchRoomPage() {
       event: 'video_change',
       payload: {
         video_url: updated.video_url,
-        video_type: updated.video_type,
+        video_type: video.type,
       },
     });
+    const titleMap: Record<typeof video.type, string> = {
+      youtube: 'YouTube video loaded',
+      gdrive: 'Google Drive video loaded',
+      direct: 'Direct video loaded',
+      hls: 'HLS stream (.m3u8) loaded',
+      iframe: 'Embedded video link loaded',
+    };
     showToast({
       variant: 'success',
-      title: video.type === 'drive' ? 'Google Drive video loaded' : 'YouTube video loaded',
+      title: titleMap[video.type],
       message: 'Your partner’s screen will update automatically.',
     });
   };
@@ -1245,12 +1364,31 @@ export function WatchRoomPage() {
                   initialPlaying={room.is_playing}
                   onStateEvent={handleYouTubeStateEvent}
                 />
+              ) : parsedVideo.type === 'direct' || parsedVideo.type === 'hls' ? (
+                <DirectVideoPlayer
+                  ref={directPlayerRef}
+                  src={parsedVideo.embedUrl}
+                  isHls={parsedVideo.type === 'hls'}
+                  initialTimeSec={room.current_time_sec}
+                  initialPlaying={room.is_playing}
+                  onSyncEvent={handleDirectSyncEvent}
+                />
+              ) : parsedVideo.type === 'gdrive' ? (
+                <iframe
+                  src={parsedVideo.embedUrl}
+                  title={room.title}
+                  className="w-full h-full border-0 bg-black"
+                  allow="autoplay; fullscreen; encrypted-media"
+                  allowFullScreen
+                />
               ) : (
                 <iframe
                   src={parsedVideo.embedUrl}
                   title={room.title}
                   className="w-full h-full border-0 bg-black"
-                  allow="autoplay; fullscreen"
+                  allow="autoplay; fullscreen; encrypted-media"
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-presentation allow-popups"
+                  referrerPolicy="no-referrer-when-downgrade"
                   allowFullScreen
                 />
               )
@@ -1264,7 +1402,7 @@ export function WatchRoomPage() {
                 </h2>
                 <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
                   {isHost
-                    ? 'Paste a YouTube link (live play/pause/seek sync) or a Google Drive video link below.'
+                    ? 'Paste a YouTube, Google Drive, .mp4, .m3u8, or HTTPS video link below.'
                     : 'As soon as your partner loads a video, it will appear right here.'}
                 </p>
               </div>
@@ -1289,11 +1427,17 @@ export function WatchRoomPage() {
             {/* Status, Sync & Reactions row */}
             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                {parsedVideo?.type === 'youtube' && (
+                {(parsedVideo?.type === 'youtube' ||
+                  parsedVideo?.type === 'direct' ||
+                  parsedVideo?.type === 'hls') && (
                   <>
                     <Badge tone="live" pulse className="shrink-0">
                       <Radio className="h-3 w-3 shrink-0" />
-                      Live Sync
+                      {parsedVideo.type === 'hls'
+                        ? 'HLS Live Sync'
+                        : parsedVideo.type === 'direct'
+                        ? 'Direct Live Sync'
+                        : 'Live Sync'}
                     </Badge>
                     <button
                       type="button"
@@ -1306,12 +1450,38 @@ export function WatchRoomPage() {
                   </>
                 )}
 
-                {parsedVideo?.type === 'drive' && (
+                {parsedVideo?.type === 'gdrive' && (
                   <>
                     <Badge tone="preview" className="shrink-0">
                       <HardDrive className="h-3 w-3 shrink-0" />
                       Google Drive
                     </Badge>
+                    {sharedTimestamp && (
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-pink-400/25 bg-pink-500/10 px-2.5 py-0.5 text-[11px] text-pink-100 max-w-full truncate">
+                        <Clock className="h-3 w-3 shrink-0 text-pink-300" />
+                        <span className="truncate">
+                          Jump to <strong>{sharedTimestamp.label}</strong> ({sharedTimestamp.by})
+                        </span>
+                      </span>
+                    )}
+                  </>
+                )}
+
+                {parsedVideo?.type === 'iframe' && (
+                  <>
+                    <Badge tone="preview" className="shrink-0">
+                      <Globe className="h-3 w-3 shrink-0" />
+                      Embedded Link
+                    </Badge>
+                    <a
+                      href={parsedVideo.embedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 text-[11px] font-medium text-zinc-300 hover:text-white transition-colors shrink-0"
+                    >
+                      <ExternalLink className="h-3 w-3 shrink-0" />
+                      Open
+                    </a>
                     {sharedTimestamp && (
                       <span className="inline-flex items-center gap-1.5 rounded-full border border-pink-400/25 bg-pink-500/10 px-2.5 py-0.5 text-[11px] text-pink-100 max-w-full truncate">
                         <Clock className="h-3 w-3 shrink-0 text-pink-300" />
@@ -1340,13 +1510,22 @@ export function WatchRoomPage() {
               </div>
             </div>
 
-            {/* Google Drive notice + manual timestamp broadcaster */}
-            {parsedVideo?.type === 'drive' && (
+            {/* Google Drive / Iframe notice + manual timestamp broadcaster */}
+            {(parsedVideo?.type === 'gdrive' || parsedVideo?.type === 'iframe') && (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-300/15 bg-amber-500/[0.06] px-3 py-2 text-[11px] text-amber-100/85 min-w-0">
                 <p className="flex items-start gap-2 leading-relaxed min-w-0">
                   <Info className="h-3.5 w-3.5 shrink-0 text-amber-300 mt-0.5" />
                   <span className="min-w-0">
-                    Drive embeds can’t auto-sync across browsers. Set sharing to <strong>“Anyone with the link can view”</strong> and share timestamps below.
+                    {parsedVideo.type === 'gdrive' ? (
+                      <>
+                        Drive embeds can’t auto-sync across browsers. Set sharing to{' '}
+                        <strong>“Anyone with the link can view”</strong> and share timestamps below.
+                      </>
+                    ) : (
+                      <>
+                        Some sites block embedding (<code>X-Frame-Options</code> / CSP) and cannot auto-sync play/pause across domains. Use <strong>Open</strong> if blank, or share manual timestamps below.
+                      </>
+                    )}
                   </span>
                 </p>
                 <form
@@ -1387,7 +1566,7 @@ export function WatchRoomPage() {
                       setVideoInput(event.target.value);
                       if (videoError) setVideoError('');
                     }}
-                    placeholder="Paste YouTube or Google Drive link…"
+                    placeholder="Paste YouTube, Google Drive, .mp4, .m3u8, or video link..."
                     aria-label="YouTube or Google Drive video URL"
                     className="flex-1 min-w-0 bg-transparent py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
                   />

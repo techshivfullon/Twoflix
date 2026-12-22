@@ -9,7 +9,7 @@ import { createRoom } from '../lib/rooms';
 import { parseVideoUrl } from '../lib/video';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import type { Movie } from '../types';
+import type { Movie, VideoType } from '../types';
 
 interface CreateRoomModalProps {
   open: boolean;
@@ -46,7 +46,7 @@ export function CreateRoomModal({
     setUrlError('');
     setSubmitError('');
 
-    let parsedType: 'youtube' | 'drive' = 'youtube';
+    let parsedType: VideoType = 'youtube';
     let normalizedUrl = '';
 
     if (videoUrl.trim()) {
@@ -119,15 +119,15 @@ export function CreateRoomModal({
         />
 
         <Input
-          label="YouTube or Google Drive link (optional)"
-          placeholder="https://youtu.be/... or https://drive.google.com/file/d/..."
+          label="Video link (optional)"
+          placeholder="Paste YouTube, Google Drive, .mp4, .m3u8, or video link..."
           value={videoUrl}
           onChange={(event) => {
             setVideoUrl(event.target.value);
             if (urlError) setUrlError('');
           }}
           error={urlError}
-          hint="For Google Drive videos, set sharing to 'Anyone with the link can view'."
+          hint="Supports YouTube, Google Drive, direct .mp4/.webm/.m3u8 streams, and HTTPS embeds."
           leftIcon={<Link2 className="h-4 w-4" />}
         />
 

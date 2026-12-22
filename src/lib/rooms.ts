@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import { formatDurationFromSeconds } from './video';
+import { formatDurationFromSeconds, toDbSafeVideoType } from './video';
 import type {
   ChatMessageType,
   RoomChatMessage,
@@ -108,6 +108,29 @@ export async function createRoom(params: {
       continue; // retry with new code
     }
 
+    if (error?.code === '23514' && params.videoType && params.videoType !== 'youtube' && params.videoType !== 'drive') {
+      // Fallback for databases still using the original ('youtube', 'drive') check constraint
+      const fallbackType = toDbSafeVideoType(params.videoType);
+      const retry = await supabase
+        .from('rooms')
+        .insert({
+          code,
+          host_id: params.hostId,
+          title: (params.title ?? 'Our Screening').trim().slice(0, 80) || 'Our Screening',
+          video_url: params.videoUrl?.trim() ?? '',
+          video_type: fallbackType,
+          is_playing: false,
+          current_time_sec: 0,
+        })
+        .select(
+          'id, code, host_id, title, video_url, video_type, is_playing, current_time_sec, created_at, updated_at'
+        )
+        .single();
+      if (!retry.error && retry.data) {
+        return { room: { ...(retry.data as WatchRoomRecord), video_type: params.videoType } };
+      }
+    }
+
     return { room: null, error: friendlyDbError(error?.message ?? 'Could not create room.') };
   }
 
@@ -190,6 +213,26 @@ export async function updateRoomVideo(params: {
     .single();
 
   if (error) {
+    // Graceful fallback if DB still enforces original ('youtube', 'drive') constraint
+    if (error.code === '23514' && params.videoType !== 'youtube' && params.videoType !== 'drive') {
+      const retry = await supabase
+        .from('rooms')
+        .update({
+          video_url: params.videoUrl,
+          video_type: toDbSafeVideoType(params.videoType),
+          is_playing: false,
+          current_time_sec: 0,
+        })
+        .eq('id', params.roomId)
+        .select(
+          'id, code, host_id, title, video_url, video_type, is_playing, current_time_sec, created_at, updated_at'
+        )
+        .single();
+
+      if (!retry.error && retry.data) {
+        return { room: { ...(retry.data as WatchRoomRecord), video_type: params.videoType } };
+      }
+    }
     return { room: null, error: friendlyDbError(error.message) };
   }
 

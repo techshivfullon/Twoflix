@@ -120,12 +120,32 @@ create table if not exists public.rooms (
   host_id uuid not null references auth.users (id) on delete cascade,
   title text not null default 'Our Screening' check (char_length(trim(title)) between 1 and 80),
   video_url text not null default '',
-  video_type text not null default 'youtube' check (video_type in ('youtube', 'drive')),
+  video_type text not null default 'youtube' check (video_type in ('youtube', 'drive', 'gdrive', 'direct', 'hls', 'iframe')),
   is_playing boolean not null default false,
   current_time_sec double precision not null default 0 check (current_time_sec >= 0),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Safe migration to widen video_type constraint on existing installations
+do $$
+declare
+  c_name text;
+begin
+  select conname into c_name
+  from pg_constraint
+  where conrelid = 'public.rooms'::regclass
+    and contype = 'c'
+    and pg_get_constraintdef(oid) like '%video_type%';
+
+  if c_name is not null then
+    execute format('alter table public.rooms drop constraint %I', c_name);
+  end if;
+
+  alter table public.rooms
+    add constraint rooms_video_type_check
+    check (video_type in ('youtube', 'drive', 'gdrive', 'direct', 'hls', 'iframe'));
+end $$;
 
 create index if not exists rooms_host_id_idx on public.rooms (host_id);
 create index if not exists rooms_code_idx on public.rooms (code);

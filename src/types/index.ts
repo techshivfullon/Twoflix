@@ -6,7 +6,13 @@ export type FilmGenre =
   | 'Mystery'
   | 'Comfort';
 
-export type VideoType = 'youtube' | 'drive';
+export type VideoType =
+  | 'youtube'
+  | 'gdrive'
+  | 'drive'
+  | 'direct'
+  | 'hls'
+  | 'iframe';
 
 export interface Movie {
   id: string;

@@ -1,7 +1,9 @@
 import type { VideoType } from '../types';
 
+export type DetectedVideoKind = 'youtube' | 'gdrive' | 'direct' | 'hls' | 'iframe';
+
 export interface ParsedVideo {
-  type: VideoType;
+  type: DetectedVideoKind;
   id: string;
   originalUrl: string;
   embedUrl: string;
@@ -10,6 +12,8 @@ export interface ParsedVideo {
 
 const YOUTUBE_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 const DRIVE_ID_REGEX = /^[a-zA-Z0-9_-]{15,}$/;
+const HLS_REGEX = /\.m3u8(\?|$|#)/i;
+const DIRECT_VIDEO_REGEX = /\.(mp4|webm|ogg|ogv|mov|m4v)(\?|$|#)/i;
 
 export function parseYouTubeId(input: string): string | null {
   const trimmed = input.trim();
@@ -34,7 +38,6 @@ export function parseYouTubeId(input: string): string | null {
       }
 
       const parts = url.pathname.split('/').filter(Boolean);
-      // /embed/ID, /shorts/ID, /live/ID, /v/ID
       if (parts.length >= 2 && ['embed', 'shorts', 'live', 'v'].includes(parts[0])) {
         const candidate = parts[1];
         return YOUTUBE_ID_REGEX.test(candidate) ? candidate : null;
@@ -62,13 +65,11 @@ export function parseGoogleDriveId(input: string): string | null {
       return null;
     }
 
-    // /file/d/FILE_ID/view or /file/d/FILE_ID/preview
     const fileMatch = url.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
     if (fileMatch && DRIVE_ID_REGEX.test(fileMatch[1])) {
       return fileMatch[1];
     }
 
-    // /open?id=FILE_ID or /uc?id=FILE_ID
     const idParam = url.searchParams.get('id');
     if (idParam && DRIVE_ID_REGEX.test(idParam)) {
       return idParam;
@@ -80,13 +81,61 @@ export function parseGoogleDriveId(input: string): string | null {
   return null;
 }
 
+/**
+ * Classifies any pasted video URL into one of:
+ * `youtube` | `gdrive` | `direct` | `hls` | `iframe`
+ */
+export function detectVideoType(rawInput: string): DetectedVideoKind | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  if (parseYouTubeId(trimmed)) return 'youtube';
+  if (parseGoogleDriveId(trimmed)) return 'gdrive';
+
+  try {
+    const withProtocol = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    const url = new URL(withProtocol);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+
+    const fullPathAndQuery = `${url.pathname}${url.search}${url.hash}`;
+    if (HLS_REGEX.test(url.pathname) || HLS_REGEX.test(fullPathAndQuery)) {
+      return 'hls';
+    }
+    if (DIRECT_VIDEO_REGEX.test(url.pathname)) {
+      return 'direct';
+    }
+
+    // Fallback iframe requires HTTPS for security and mixed-content safety
+    if (url.protocol === 'https:') {
+      return 'iframe';
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+export function isDbLegacyVideoType(type: VideoType): boolean {
+  return type === 'youtube' || type === 'drive';
+}
+
+export function toDbSafeVideoType(type: VideoType): 'youtube' | 'drive' {
+  return type === 'youtube' ? 'youtube' : 'drive';
+}
+
 export function parseVideoUrl(rawInput: string): {
   video: ParsedVideo | null;
   error?: string;
 } {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return { video: null, error: 'Paste a YouTube or Google Drive video link.' };
+    return {
+      video: null,
+      error: 'Paste a YouTube, Google Drive, .mp4, .m3u8, or HTTPS video link.',
+    };
   }
 
   const ytId = parseYouTubeId(trimmed);
@@ -106,7 +155,7 @@ export function parseVideoUrl(rawInput: string): {
   if (driveId) {
     return {
       video: {
-        type: 'drive',
+        type: 'gdrive',
         id: driveId,
         originalUrl: trimmed,
         embedUrl: `https://drive.google.com/file/d/${driveId}/preview`,
@@ -115,10 +164,77 @@ export function parseVideoUrl(rawInput: string): {
     };
   }
 
+  // Reject dangerous or non-web schemes explicitly
+  if (/^(javascript|data|file|vbscript|blob):/i.test(trimmed)) {
+    return {
+      video: null,
+      error: 'Please enter a valid HTTPS video or webpage URL.',
+    };
+  }
+
+  let url: URL;
+  try {
+    const withProtocol = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    url = new URL(withProtocol);
+  } catch {
+    return {
+      video: null,
+      error:
+        'Enter a valid YouTube, Google Drive, .mp4, .m3u8, or HTTPS video link.',
+    };
+  }
+
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return {
+      video: null,
+      error: 'Only HTTP/HTTPS video URLs are supported.',
+    };
+  }
+
+  const fullPathAndQuery = `${url.pathname}${url.search}${url.hash}`;
+
+  if (HLS_REGEX.test(url.pathname) || HLS_REGEX.test(fullPathAndQuery)) {
+    return {
+      video: {
+        type: 'hls',
+        id: url.toString(),
+        originalUrl: trimmed,
+        embedUrl: url.toString(),
+        normalizedUrl: url.toString(),
+      },
+    };
+  }
+
+  if (DIRECT_VIDEO_REGEX.test(url.pathname)) {
+    return {
+      video: {
+        type: 'direct',
+        id: url.toString(),
+        originalUrl: trimmed,
+        embedUrl: url.toString(),
+        normalizedUrl: url.toString(),
+      },
+    };
+  }
+
+  if (url.protocol !== 'https:') {
+    return {
+      video: null,
+      error:
+        'Webpage embeds must use https:// (insecure http:// sites are blocked by browsers).',
+    };
+  }
+
   return {
-    video: null,
-    error:
-      'Enter a valid YouTube link (youtube.com/watch?v=..., youtu.be/..., or /embed/...) or a Google Drive link (drive.google.com/file/d/FILE_ID/view).',
+    video: {
+      type: 'iframe',
+      id: url.toString(),
+      originalUrl: trimmed,
+      embedUrl: url.toString(),
+      normalizedUrl: url.toString(),
+    },
   };
 }
 
@@ -126,7 +242,6 @@ export function parseTimestampInput(input: string): number | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  // Support MM:SS or HH:MM:SS
   if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(trimmed)) {
     const parts = trimmed.split(':').map(Number);
     if (parts.length === 2) {
@@ -135,7 +250,6 @@ export function parseTimestampInput(input: string): number | null {
     return parts[0] * 3600 + parts[1] * 60 + parts[2];
   }
 
-  // Plain seconds
   if (/^\d+$/.test(trimmed)) {
     return Number(trimmed);
   }
