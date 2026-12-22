@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { Heart, Menu, X, LogOut } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useRoomGuard } from '../contexts/RoomGuardContext';
 import { Button } from './Button';
 
 interface NavbarProps {
@@ -13,6 +14,7 @@ interface NavbarProps {
 export function Navbar({ onOpenCreateRoom, onOpenJoinRoom }: NavbarProps) {
   const { user, profile, signOut } = useAuth();
   const { showToast } = useToast();
+  const { requestLeaveAction } = useRoomGuard();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -28,18 +30,20 @@ export function Navbar({ onOpenCreateRoom, onOpenJoinRoom }: NavbarProps) {
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const handleSignOut = async () => {
-    const result = await signOut();
-    if (result.success) {
-      showToast({
-        variant: 'info',
-        title: 'Signed out',
-        message: 'See you next movie night.',
-      });
-      navigate('/');
-    } else {
-      showToast({ variant: 'error', title: 'Sign out failed', message: result.error });
-    }
+  const handleSignOut = () => {
+    requestLeaveAction(async () => {
+      const result = await signOut();
+      if (result.success) {
+        showToast({
+          variant: 'info',
+          title: 'Signed out',
+          message: 'See you next movie night.',
+        });
+        navigate('/');
+      } else {
+        showToast({ variant: 'error', title: 'Sign out failed', message: result.error });
+      }
+    });
   };
 
   const displayName = profile?.username || user?.email?.split('@')[0] || 'Profile';

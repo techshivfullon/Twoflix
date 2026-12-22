@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { WatchlistProvider } from './contexts/WatchlistContext';
+import { RoomGuardProvider } from './contexts/RoomGuardContext';
 import { Layout } from './components/Layout';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { ToastContainer } from './components/ToastContainer';
@@ -24,8 +25,9 @@ export default function App() {
       <ToastProvider>
         <AuthProvider>
           <WatchlistProvider>
-            <ScrollToTop />
-            <Routes>
+            <RoomGuardProvider>
+              <ScrollToTop />
+              <Routes>
               <Route
                 path="/"
                 element={
@@ -113,6 +115,7 @@ export default function App() {
               />
             </Routes>
             <ToastContainer />
+            </RoomGuardProvider>
           </WatchlistProvider>
         </AuthProvider>
       </ToastProvider>

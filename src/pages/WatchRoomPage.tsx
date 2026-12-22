@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useRoomGuard } from '../contexts/RoomGuardContext';
 import { supabase } from '../lib/supabase';
 import {
   fetchRoomByCode,
@@ -116,6 +117,7 @@ export function WatchRoomPage() {
   const roomCode = normalizeRoomCode(id ?? '');
   const { user, profile } = useAuth();
   const { showToast } = useToast();
+  const { registerRoomGuard } = useRoomGuard();
 
   const myUsername =
     profile?.username || user?.email?.split('@')[0] || 'Viewer';
@@ -211,6 +213,32 @@ export function WatchRoomPage() {
   // Ref keeps Realtime subscriptions stable when call state changes
   const rtcHandlersRef = useRef(rtcCall);
   rtcHandlersRef.current = rtcCall;
+
+  // Guard in-app navigation and browser refresh/close while inside an active room
+  useEffect(() => {
+    if (!room) return;
+
+    return registerRoomGuard(async () => {
+      // Stop WebRTC call tracks & peer connection cleanly
+      rtcHandlersRef.current.endCall();
+
+      // Untrack presence and disconnect Supabase room channel
+      const channel = channelRef.current;
+      if (channel && supabase) {
+        try {
+          await channel.untrack();
+        } catch {
+          // ignore untrack errors
+        }
+        try {
+          await supabase.removeChannel(channel);
+        } catch {
+          // ignore removeChannel errors
+        }
+        channelRef.current = null;
+      }
+    });
+  }, [room?.id, registerRoomGuard]);
 
   const isHost = Boolean(room && user && room.host_id === user.id);
 
