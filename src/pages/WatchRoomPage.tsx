@@ -1618,9 +1618,12 @@ export function WatchRoomPage() {
         remoteStream={rtcCall.remoteStream}
         micEnabled={rtcCall.micEnabled}
         cameraEnabled={rtcCall.cameraEnabled}
+        iceStateLabel={rtcCall.iceStateLabel}
+        hasTurn={rtcCall.hasTurn}
         error={rtcCall.error}
         onToggleMic={rtcCall.toggleMic}
         onToggleCamera={rtcCall.toggleCamera}
+        onRetryConnection={rtcCall.retryConnection}
         onEndCall={rtcCall.endCall}
         onJoinCall={rtcCall.joinCall}
         onDismissError={rtcCall.dismissError}

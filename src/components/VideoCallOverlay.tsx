@@ -5,8 +5,10 @@ import {
   Mic,
   MicOff,
   PhoneOff,
+  RefreshCw,
   Video,
   VideoOff,
+  Volume2,
   X,
   AlertCircle,
 } from 'lucide-react';
@@ -19,9 +21,12 @@ interface VideoCallOverlayProps {
   remoteStream: MediaStream | null;
   micEnabled: boolean;
   cameraEnabled: boolean;
+  iceStateLabel: string;
+  hasTurn: boolean;
   error: string | null;
   onToggleMic: () => void;
   onToggleCamera: () => void;
+  onRetryConnection: () => void;
   onEndCall: () => void;
   onJoinCall: () => void;
   onDismissError: () => void;
@@ -34,15 +39,22 @@ export function VideoCallOverlay({
   remoteStream,
   micEnabled,
   cameraEnabled,
+  iceStateLabel,
+  hasTurn,
   error,
   onToggleMic,
   onToggleCamera,
+  onRetryConnection,
   onEndCall,
   onJoinCall,
   onDismissError,
 }: VideoCallOverlayProps) {
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const [audioBlocked, setAudioBlocked] = useState(false);
+  const [hasVideoFrame, setHasVideoFrame] = useState(false);
+  const [stalled, setStalled] = useState(false);
 
   // Draggable offset state (starts cleanly docked bottom-left)
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -53,24 +65,86 @@ export function VideoCallOverlay({
   }>({ dragging: false, offsetX: 0, offsetY: 0 });
   const cardRef = useRef<HTMLDivElement | null>(null);
 
+  // Attach and explicitly play local preview
   useEffect(() => {
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = localStream;
+    const el = localVideoRef.current;
+    if (!el) return;
+    if (el.srcObject !== localStream) {
+      el.srcObject = localStream;
     }
-  }, [localStream, status]);
+    if (localStream) {
+      el.play().catch(() => {
+        // Ignore harmless autoplay warning on muted preview
+      });
+    }
+  }, [localStream, status, cameraEnabled]);
 
+  // Attach and explicitly play remote stream (falling back to muted play so video ALWAYS appears)
   useEffect(() => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStream;
+    const el = remoteVideoRef.current;
+    if (!el) return;
+
+    if (!remoteStream) {
+      el.srcObject = null;
+      setHasVideoFrame(false);
+      setAudioBlocked(false);
+      return;
     }
+
+    if (el.srcObject !== remoteStream) {
+      el.srcObject = remoteStream;
+    }
+
+    const attemptPlay = async () => {
+      try {
+        el.muted = false;
+        await el.play();
+        setAudioBlocked(false);
+      } catch {
+        // Browser blocked unmuted autoplay — start muted so partner video still shows immediately
+        try {
+          el.muted = true;
+          await el.play();
+          setAudioBlocked(true);
+        } catch {
+          // Will retry on next user interaction / loadeddata
+        }
+      }
+    };
+
+    attemptPlay();
   }, [remoteStream, status]);
+
+  // Show Retry button cleanly if connecting drags on > 8 seconds
+  useEffect(() => {
+    if (status === 'connecting') {
+      setStalled(false);
+      const timer = window.setTimeout(() => setStalled(true), 8000);
+      return () => window.clearTimeout(timer);
+    }
+    setStalled(false);
+  }, [status]);
 
   // Reset position when call fully ends
   useEffect(() => {
     if (status === 'idle' && !error) {
       setPosition(null);
+      setAudioBlocked(false);
+      setHasVideoFrame(false);
     }
   }, [status, error]);
+
+  const handleEnableSound = async () => {
+    const el = remoteVideoRef.current;
+    if (!el) return;
+    try {
+      el.muted = false;
+      await el.play();
+      setAudioBlocked(false);
+    } catch {
+      // ignore
+    }
+  };
 
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const card = cardRef.current;
@@ -125,12 +199,19 @@ export function VideoCallOverlay({
 
   if (status === 'idle') return null;
 
+  const remoteHasVideoTrack = Boolean(
+    remoteStream && remoteStream.getVideoTracks().some((t) => t.readyState === 'live')
+  );
+  const showRemoteVideo = Boolean(
+    remoteStream && (remoteHasVideoTrack || hasVideoFrame || status === 'connected')
+  );
+
   const stylePos = position
     ? { left: `${position.x}px`, top: `${position.y}px` }
     : undefined;
 
   const statusLabel =
-    status === 'connected'
+    showRemoteVideo && status === 'connected'
       ? partnerName
       : status === 'incoming'
       ? `${partnerName} is calling…`
@@ -142,7 +223,7 @@ export function VideoCallOverlay({
     <div
       ref={cardRef}
       style={stylePos}
-      className={`fixed z-50 w-[min(300px,calc(100vw-1.5rem))] sm:w-[320px] rounded-2xl overflow-hidden surface-glass border border-pink-300/25 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9),0_0_32px_-14px_rgba(244,114,182,0.4)] animate-fade-up ${
+      className={`fixed z-50 w-[min(310px,calc(100vw-1.5rem))] sm:w-[330px] rounded-2xl overflow-hidden surface-glass border border-pink-300/25 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9),0_0_32px_-14px_rgba(244,114,182,0.4)] animate-fade-up ${
         position ? '' : 'bottom-4 left-3 sm:left-5'
       }`}
     >
@@ -182,17 +263,19 @@ export function VideoCallOverlay({
 
       {/* Video Stage: Remote + Self PiP */}
       <div className="relative aspect-[16/10] w-full bg-[#09050e] overflow-hidden">
-        {/* Partner Video */}
+        {/* Partner Video — always mounted so srcObject & autoplay attach cleanly */}
         <video
           ref={remoteVideoRef}
           autoPlay
           playsInline
-          className={`h-full w-full object-cover ${
-            remoteStream && status === 'connected' ? 'block' : 'hidden'
+          onLoadedData={() => setHasVideoFrame(true)}
+          onPlaying={() => setHasVideoFrame(true)}
+          className={`h-full w-full object-cover transition-opacity duration-300 ${
+            showRemoteVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         />
 
-        {(!remoteStream || status !== 'connected') && (
+        {!showRemoteVideo && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center bg-gradient-to-br from-[#1f122b] via-[#130b1a] to-[#0a060e]">
             <div className="flex h-11 w-11 items-center justify-center rounded-full bg-pink-500/15 border border-pink-300/30 text-pink-300">
               <Heart
@@ -208,6 +291,11 @@ export function VideoCallOverlay({
                 ? 'Waiting for partner to join…'
                 : 'Establishing encrypted connection…'}
             </p>
+            {status === 'connecting' && (
+              <p className="text-[10px] font-mono text-[#a996b8]">
+                ICE: {iceStateLabel} · {hasTurn ? 'STUN + TURN' : 'STUN only'}
+              </p>
+            )}
             {status === 'incoming' && (
               <button
                 type="button"
@@ -217,7 +305,29 @@ export function VideoCallOverlay({
                 Join Call
               </button>
             )}
+            {stalled && status === 'connecting' && (
+              <button
+                type="button"
+                onClick={onRetryConnection}
+                className="mt-1 inline-flex items-center gap-1.5 rounded-full border border-pink-300/35 bg-pink-500/15 hover:bg-pink-500/25 px-3 py-1 text-[11px] font-medium text-pink-100 cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Retry Connection
+              </button>
+            )}
           </div>
+        )}
+
+        {/* Tap to enable sound if browser paused unmuted autoplay */}
+        {showRemoteVideo && audioBlocked && (
+          <button
+            type="button"
+            onClick={handleEnableSound}
+            className="absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-[#09060b]/85 border border-pink-300/40 px-2.5 py-1 text-[10px] font-medium text-pink-100 backdrop-blur-md cursor-pointer"
+          >
+            <Volume2 className="h-3 w-3 text-pink-300" />
+            Tap for sound
+          </button>
         )}
 
         {/* Small Self-Preview PiP */}
@@ -246,6 +356,15 @@ export function VideoCallOverlay({
         <div className="px-3 py-2 bg-rose-950/50 border-t border-rose-400/25 flex items-start gap-2 text-[11px] text-rose-100">
           <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-300 mt-0.5" />
           <span className="flex-1 leading-snug">{error}</span>
+          {(iceStateLabel === 'failed' || status === 'connecting') && (
+            <button
+              type="button"
+              onClick={onRetryConnection}
+              className="shrink-0 underline text-pink-200 hover:text-white cursor-pointer"
+            >
+              Retry
+            </button>
+          )}
         </div>
       )}
 

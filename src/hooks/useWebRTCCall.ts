@@ -10,7 +10,10 @@ export type CallStatus =
 
 function cleanOptionalEnv(value: string | undefined): string {
   if (!value) return '';
-  return value.trim().replace(/^["']|["']$/g, '').trim();
+  let cleaned = value.trim().replace(/^["']|["']$/g, '').trim();
+  const mdMatch = cleaned.match(/^\[[^\]]*\]\(([^)\s]+)\)$/i);
+  if (mdMatch) cleaned = mdMatch[1].trim();
+  return cleaned;
 }
 
 function buildRtcConfiguration(): {
@@ -47,7 +50,7 @@ function buildRtcConfiguration(): {
   return {
     config: {
       iceServers,
-      iceCandidatePoolSize: 4,
+      iceCandidatePoolSize: 6,
     },
     hasTurn,
   };
@@ -67,9 +70,12 @@ export interface WebRTCCallState {
   remoteStream: MediaStream | null;
   micEnabled: boolean;
   cameraEnabled: boolean;
+  iceStateLabel: string;
+  hasTurn: boolean;
   error: string | null;
   startCall: () => Promise<void>;
   joinCall: () => Promise<void>;
+  retryConnection: () => void;
   endCall: () => void;
   toggleMic: () => void;
   toggleCamera: () => void;
@@ -108,7 +114,7 @@ function getFriendlyMediaError(err: unknown): string {
       return 'No camera or microphone was detected on this device.';
     }
     if (name === 'NotReadableError' || name === 'TrackStartError') {
-      return 'Your camera or microphone is already in use by another app.';
+      return 'Your camera or microphone is already in use by another app or tab.';
     }
   }
   return 'Could not access your camera or microphone. Please check device permissions and try again.';
@@ -120,24 +126,46 @@ export function useWebRTCCall({
   username,
   onNotify,
 }: UseWebRTCCallOptions): WebRTCCallState {
-  const [status, setStatus] = useState<CallStatus>('idle');
+  const [status, setStatusState] = useState<CallStatus>('idle');
   const [callerName, setCallerName] = useState<string | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [micEnabled, setMicEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [iceStateLabel, setIceStateLabel] = useState<string>('new');
+  const [hasTurn, setHasTurn] = useState<boolean>(
+    () => buildRtcConfiguration().hasTurn
+  );
   const [error, setError] = useState<string | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const statusRef = useRef<CallStatus>('idle');
   const isInitiatorRef = useRef<boolean>(false);
   const remoteUserIdRef = useRef<string | null>(null);
+  const readyRetryTimerRef = useRef<number | null>(null);
+  const callStartRetryTimerRef = useRef<number | null>(null);
 
-  statusRef.current = status;
+  // Always update statusRef synchronously so fast Realtime events never see stale state
+  const setStatus = useCallback((next: CallStatus) => {
+    statusRef.current = next;
+    setStatusState(next);
+  }, []);
 
-  const cleanupMediaAndConnection = useCallback(() => {
+  const clearRetryTimers = useCallback(() => {
+    if (readyRetryTimerRef.current) {
+      window.clearInterval(readyRetryTimerRef.current);
+      readyRetryTimerRef.current = null;
+    }
+    if (callStartRetryTimerRef.current) {
+      window.clearInterval(callStartRetryTimerRef.current);
+      callStartRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const closePeerConnectionOnly = useCallback(() => {
     if (pcRef.current) {
       pcRef.current.onicecandidate = null;
       pcRef.current.ontrack = null;
@@ -151,21 +179,28 @@ export function useWebRTCCall({
       }
       pcRef.current = null;
     }
+    remoteStreamRef.current = null;
+    setRemoteStream(null);
+    pendingCandidatesRef.current = [];
+    setIceStateLabel('new');
+  }, []);
+
+  const cleanupMediaAndConnection = useCallback(() => {
+    clearRetryTimers();
+    closePeerConnectionOnly();
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
     }
 
-    pendingCandidatesRef.current = [];
     remoteUserIdRef.current = null;
     isInitiatorRef.current = false;
 
     setLocalStream(null);
-    setRemoteStream(null);
     setMicEnabled(true);
     setCameraEnabled(true);
-  }, []);
+  }, [clearRetryTimers, closePeerConnectionOnly]);
 
   // Ensure tracks & peer connection are always torn down when leaving the room
   useEffect(() => {
@@ -176,7 +211,12 @@ export function useWebRTCCall({
 
   const sendSignal = useCallback(
     (event: string, payload: Record<string, unknown>) => {
-      channelRef.current?.send({
+      const channel = channelRef.current;
+      if (!channel) {
+        console.warn(`[TwoFlix WebRTC] Cannot send ${event}: Realtime channel missing`);
+        return;
+      }
+      channel.send({
         type: 'broadcast',
         event,
         payload,
@@ -200,7 +240,10 @@ export function useWebRTCCall({
           height: { ideal: 480 },
           facingMode: 'user',
         },
-        audio: true,
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
@@ -209,6 +252,28 @@ export function useWebRTCCall({
       setError(null);
       return stream;
     } catch (err) {
+      // Fallback: try audio-only if camera is unavailable/busy (still lets you see partner!)
+      if (
+        err &&
+        typeof err === 'object' &&
+        'name' in err &&
+        ['NotFoundError', 'DevicesNotFoundError', 'NotReadableError', 'TrackStartError'].includes(
+          String((err as { name: string }).name)
+        )
+      ) {
+        try {
+          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
+          localStreamRef.current = audioOnly;
+          setLocalStream(audioOnly);
+          setMicEnabled(true);
+          setCameraEnabled(false);
+          setError('Camera unavailable — joined with microphone only. You can still see your partner.');
+          return audioOnly;
+        } catch {
+          // fall through to main friendly error
+        }
+      }
+
       setError(getFriendlyMediaError(err));
       return null;
     }
@@ -234,10 +299,11 @@ export function useWebRTCCall({
     (stream: MediaStream): RTCPeerConnection => {
       if (pcRef.current) return pcRef.current;
 
-      const { config, hasTurn } = buildRtcConfiguration();
+      const { config, hasTurn: turnActive } = buildRtcConfiguration();
+      setHasTurn(turnActive);
       console.info('[TwoFlix WebRTC] Creating RTCPeerConnection', {
         iceServerCount: config.iceServers?.length ?? 0,
-        turnConfigured: hasTurn,
+        turnConfigured: turnActive,
       });
 
       const pc = new RTCPeerConnection(config);
@@ -247,22 +313,47 @@ export function useWebRTCCall({
         pc.addTrack(track, stream);
       });
 
+      // Persistent remote stream ref; clone into a new MediaStream each ontrack so React always re-renders
+      remoteStreamRef.current = new MediaStream();
+
       pc.ontrack = (event) => {
-        console.info('[TwoFlix WebRTC] Remote track received:', event.track.kind);
-        const [incoming] = event.streams;
-        if (incoming) {
-          setRemoteStream(incoming);
-        } else {
-          setRemoteStream((prev) => {
-            const next = prev ? new MediaStream(prev.getTracks()) : new MediaStream();
-            next.addTrack(event.track);
-            return next;
+        console.info('[TwoFlix WebRTC] Remote track received:', {
+          kind: event.track.kind,
+          readyState: event.track.readyState,
+          muted: event.track.muted,
+        });
+
+        const targetStream = remoteStreamRef.current ?? new MediaStream();
+        remoteStreamRef.current = targetStream;
+
+        const existingIds = new Set(targetStream.getTracks().map((t) => t.id));
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach((track) => {
+            if (!existingIds.has(track.id)) {
+              targetStream.addTrack(track);
+              existingIds.add(track.id);
+            }
           });
         }
+        if (!existingIds.has(event.track.id)) {
+          targetStream.addTrack(event.track);
+        }
+
+        // Fresh MediaStream wrapper forces <video> effect + React render when the video track arrives after audio
+        const cloned = new MediaStream(targetStream.getTracks());
+        setRemoteStream(cloned);
+
+        event.track.onunmute = () => {
+          console.info('[TwoFlix WebRTC] Remote track unmuted:', event.track.kind);
+          if (remoteStreamRef.current) {
+            setRemoteStream(new MediaStream(remoteStreamRef.current.getTracks()));
+          }
+        };
       };
 
       pc.onicecandidate = (event) => {
         if (event.candidate && userId) {
+          console.info('[TwoFlix WebRTC] Local ICE candidate type:', event.candidate.type);
           sendSignal('rtc-ice-candidate', {
             senderId: userId,
             candidate: event.candidate.toJSON(),
@@ -276,18 +367,20 @@ export function useWebRTCCall({
 
       pc.oniceconnectionstatechange = () => {
         const iceState = pc.iceConnectionState;
+        setIceStateLabel(iceState);
         console.info('[TwoFlix WebRTC] iceConnectionState:', iceState);
 
         if (iceState === 'connected' || iceState === 'completed') {
+          clearRetryTimers();
           setStatus('connected');
           setError(null);
         } else if (iceState === 'checking') {
-          setStatus('connecting');
+          if (statusRef.current !== 'idle') setStatus('connecting');
         } else if (iceState === 'failed') {
           setError(
-            hasTurn
-              ? 'Peer connection failed. Please hang up and try rejoining.'
-              : 'Direct connection failed across networks. A TURN relay server (VITE_TURN_URL) may be needed for strict NATs or mobile networks.'
+            turnActive
+              ? 'Connection stalled between networks. Tap Retry below to renegotiate.'
+              : 'Direct connection failed across networks. Configure a TURN server (VITE_TURN_URL) or tap Retry.'
           );
         } else if (iceState === 'disconnected') {
           console.warn('[TwoFlix WebRTC] ICE disconnected; waiting for recovery…');
@@ -299,34 +392,43 @@ export function useWebRTCCall({
         console.info('[TwoFlix WebRTC] connectionState:', connState);
 
         if (connState === 'connected') {
+          clearRetryTimers();
           setStatus('connected');
           setError(null);
         } else if (connState === 'connecting') {
-          setStatus('connecting');
+          if (statusRef.current !== 'idle') setStatus('connecting');
         } else if (connState === 'failed') {
           setError(
-            hasTurn
-              ? 'Connection failed. Check your network and try rejoining the call.'
-              : 'Connection failed across networks. Configure a TURN server (VITE_TURN_URL) to relay media through strict firewalls.'
+            turnActive
+              ? 'Connection failed. Tap Retry to reconnect.'
+              : 'Connection failed across networks. Configure a TURN server (VITE_TURN_URL) for strict firewalls.'
           );
         } else if (connState === 'closed') {
+          remoteStreamRef.current = null;
           setRemoteStream(null);
         }
       };
 
       return pc;
     },
-    [sendSignal, userId]
+    [clearRetryTimers, sendSignal, setStatus, userId]
   );
 
   const createAndSendOffer = useCallback(
     async (stream: MediaStream) => {
       if (!userId) return;
+      // Reset any stale peer connection before creating a fresh offer
+      if (pcRef.current) {
+        closePeerConnectionOnly();
+      }
       const pc = ensurePeerConnection(stream);
       setStatus('connecting');
 
       try {
-        const offer = await pc.createOffer();
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: true,
+        });
         await pc.setLocalDescription(offer);
         console.info('[TwoFlix WebRTC] Sending rtc-offer');
         sendSignal('rtc-offer', {
@@ -339,13 +441,14 @@ export function useWebRTCCall({
         setError('Could not start the WebRTC connection. Please try again.');
       }
     },
-    [ensurePeerConnection, sendSignal, userId, username]
+    [closePeerConnectionOnly, ensurePeerConnection, sendSignal, setStatus, userId, username]
   );
 
-  // Initiator starts the call, acquires media, and waits for partner's `rtc-ready` before creating offer
+  // Initiator starts the call and repeats rtc-call-start briefly if partner is still loading
   const startCall = useCallback(async () => {
     if (!userId) return;
     setError(null);
+    clearRetryTimers();
 
     const stream = await acquireLocalMedia();
     if (!stream) return;
@@ -353,31 +456,111 @@ export function useWebRTCCall({
     isInitiatorRef.current = true;
     setCallerName(null);
     setStatus('calling');
-    console.info('[TwoFlix WebRTC] Initiator sending rtc-call-start');
-    sendSignal('rtc-call-start', {
-      senderId: userId,
-      senderName: username,
-    });
-  }, [acquireLocalMedia, sendSignal, userId, username]);
 
-  // Joiner acquires media, prepares PC listeners, and broadcasts `rtc-ready` so initiator creates the offer
+    const emitStart = () => {
+      sendSignal('rtc-call-start', {
+        senderId: userId,
+        senderName: username,
+      });
+    };
+
+    console.info('[TwoFlix WebRTC] Initiator sending rtc-call-start');
+    emitStart();
+
+    // Gently re-ping up to 3 times while waiting so a partner who refreshes still sees "Join Call"
+    let attempts = 0;
+    callStartRetryTimerRef.current = window.setInterval(() => {
+      attempts += 1;
+      if (statusRef.current !== 'calling' || attempts >= 4) {
+        if (callStartRetryTimerRef.current) {
+          window.clearInterval(callStartRetryTimerRef.current);
+          callStartRetryTimerRef.current = null;
+        }
+        return;
+      }
+      emitStart();
+    }, 3500);
+  }, [acquireLocalMedia, clearRetryTimers, sendSignal, setStatus, userId, username]);
+
+  // Joiner acquires media, prepares PC, and broadcasts rtc-ready (re-pinging once if offer is delayed)
   const joinCall = useCallback(async () => {
     if (!userId) return;
     setError(null);
+    clearRetryTimers();
 
     const stream = await acquireLocalMedia();
     if (!stream) return;
 
     isInitiatorRef.current = false;
-    pendingCandidatesRef.current = [];
+    closePeerConnectionOnly();
     ensurePeerConnection(stream);
     setStatus('connecting');
-    console.info('[TwoFlix WebRTC] Joiner sending rtc-ready');
-    sendSignal('rtc-ready', {
-      senderId: userId,
-      senderName: username,
-    });
-  }, [acquireLocalMedia, ensurePeerConnection, sendSignal, userId, username]);
+
+    const emitReady = () => {
+      console.info('[TwoFlix WebRTC] Joiner sending rtc-ready');
+      sendSignal('rtc-ready', {
+        senderId: userId,
+        senderName: username,
+      });
+    };
+
+    emitReady();
+
+    // If offer hasn't arrived within 3s, re-emit rtc-ready up to 2 more times
+    let retries = 0;
+    readyRetryTimerRef.current = window.setInterval(() => {
+      retries += 1;
+      if (
+        !pcRef.current ||
+        pcRef.current.remoteDescription ||
+        statusRef.current !== 'connecting' ||
+        retries >= 3
+      ) {
+        if (readyRetryTimerRef.current) {
+          window.clearInterval(readyRetryTimerRef.current);
+          readyRetryTimerRef.current = null;
+        }
+        return;
+      }
+      emitReady();
+    }, 3000);
+  }, [
+    acquireLocalMedia,
+    clearRetryTimers,
+    closePeerConnectionOnly,
+    ensurePeerConnection,
+    sendSignal,
+    setStatus,
+    userId,
+    username,
+  ]);
+
+  const retryConnection = useCallback(() => {
+    if (!userId || !localStreamRef.current) return;
+    setError(null);
+    clearRetryTimers();
+
+    if (isInitiatorRef.current) {
+      createAndSendOffer(localStreamRef.current);
+    } else {
+      closePeerConnectionOnly();
+      ensurePeerConnection(localStreamRef.current);
+      setStatus('connecting');
+      sendSignal('rtc-ready', {
+        senderId: userId,
+        senderName: username,
+      });
+    }
+  }, [
+    clearRetryTimers,
+    closePeerConnectionOnly,
+    createAndSendOffer,
+    ensurePeerConnection,
+    sendSignal,
+    setStatus,
+    userId,
+    username,
+  ]);
 
   const endCall = useCallback(() => {
     const wasActive = statusRef.current !== 'idle';
@@ -389,7 +572,7 @@ export function useWebRTCCall({
       console.info('[TwoFlix WebRTC] Sending rtc-call-end');
       sendSignal('rtc-call-end', { senderId: userId });
     }
-  }, [cleanupMediaAndConnection, sendSignal, userId]);
+  }, [cleanupMediaAndConnection, sendSignal, setStatus, userId]);
 
   const toggleMic = useCallback(() => {
     const stream = localStreamRef.current;
@@ -406,6 +589,7 @@ export function useWebRTCCall({
     const stream = localStreamRef.current;
     if (!stream) return;
     const tracks = stream.getVideoTracks();
+    if (tracks.length === 0) return;
     const nextEnabled = !tracks.some((t) => t.enabled);
     tracks.forEach((t) => {
       t.enabled = nextEnabled;
@@ -421,8 +605,9 @@ export function useWebRTCCall({
       setCallerName(name);
       console.info('[TwoFlix WebRTC] Received rtc-call-start from', name);
 
-      // Simultaneous call tie-breaker: higher userId acts as offerer
+      // Simultaneous call tie-breaker: higher userId sends the offer
       if (statusRef.current === 'calling' && localStreamRef.current) {
+        clearRetryTimers();
         if (userId > payload.senderId) {
           isInitiatorRef.current = true;
           createAndSendOffer(localStreamRef.current);
@@ -437,10 +622,10 @@ export function useWebRTCCall({
         onNotify?.(`${name} started a video call`);
       }
     },
-    [createAndSendOffer, onNotify, userId]
+    [clearRetryTimers, createAndSendOffer, onNotify, setStatus, userId]
   );
 
-  // Only after receiving `rtc-ready` does the initiator create and send the `rtc-offer`
+  // Only after receiving rtc-ready does the initiator create and send the rtc-offer
   const handleReadySignal = useCallback(
     async (payload: { senderId: string; senderName?: string }) => {
       if (!userId || payload.senderId === userId) return;
@@ -448,27 +633,18 @@ export function useWebRTCCall({
       if (payload.senderName) setCallerName(payload.senderName);
       console.info('[TwoFlix WebRTC] Received rtc-ready; creating offer…');
 
+      clearRetryTimers();
+
       const stream = localStreamRef.current;
       if (!stream || statusRef.current === 'idle' || statusRef.current === 'incoming') {
-        console.warn('[TwoFlix WebRTC] Ignoring rtc-ready because initiator is not in call');
+        console.warn('[TwoFlix WebRTC] Ignoring rtc-ready because local user is not in call');
         return;
-      }
-
-      // Fresh peer connection if a previous attempt was in a failed/closed state
-      if (
-        pcRef.current &&
-        (pcRef.current.connectionState === 'failed' ||
-          pcRef.current.connectionState === 'closed')
-      ) {
-        pcRef.current.close();
-        pcRef.current = null;
-        pendingCandidatesRef.current = [];
       }
 
       isInitiatorRef.current = true;
       await createAndSendOffer(stream);
     },
-    [createAndSendOffer, userId]
+    [clearRetryTimers, createAndSendOffer, userId]
   );
 
   const handleOfferSignal = useCallback(
@@ -482,7 +658,8 @@ export function useWebRTCCall({
       if (payload.senderName) setCallerName(payload.senderName);
       console.info('[TwoFlix WebRTC] Received rtc-offer');
 
-      // Only answer if the user has already clicked Join/Start and granted media
+      clearRetryTimers();
+
       const stream = localStreamRef.current;
       if (!stream || statusRef.current === 'idle' || statusRef.current === 'incoming') {
         setStatus('incoming');
@@ -490,6 +667,14 @@ export function useWebRTCCall({
       }
 
       try {
+        // Recreate PC cleanly if a previous offer left it in a non-stable state
+        if (
+          pcRef.current &&
+          pcRef.current.signalingState !== 'stable' &&
+          pcRef.current.signalingState !== 'have-remote-offer'
+        ) {
+          closePeerConnectionOnly();
+        }
         const pc = ensurePeerConnection(stream);
         setStatus('connecting');
         await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
@@ -507,7 +692,15 @@ export function useWebRTCCall({
         setError('Could not complete the incoming call handshake.');
       }
     },
-    [ensurePeerConnection, flushPendingCandidates, sendSignal, userId]
+    [
+      clearRetryTimers,
+      closePeerConnectionOnly,
+      ensurePeerConnection,
+      flushPendingCandidates,
+      sendSignal,
+      setStatus,
+      userId,
+    ]
   );
 
   const handleAnswerSignal = useCallback(
@@ -518,6 +711,13 @@ export function useWebRTCCall({
 
       console.info('[TwoFlix WebRTC] Received rtc-answer');
       try {
+        if (pc.signalingState !== 'have-local-offer') {
+          console.warn(
+            '[TwoFlix WebRTC] Skipping answer; unexpected signalingState:',
+            pc.signalingState
+          );
+          return;
+        }
         await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
         await flushPendingCandidates(pc);
       } catch (err) {
@@ -561,7 +761,7 @@ export function useWebRTCCall({
       setStatus('idle');
       setError(null);
     },
-    [cleanupMediaAndConnection, onNotify, userId]
+    [cleanupMediaAndConnection, onNotify, setStatus, userId]
   );
 
   const dismissError = useCallback(() => setError(null), []);
@@ -573,9 +773,12 @@ export function useWebRTCCall({
     remoteStream,
     micEnabled,
     cameraEnabled,
+    iceStateLabel,
+    hasTurn,
     error,
     startCall,
     joinCall,
+    retryConnection,
     endCall,
     toggleMic,
     toggleCamera,
