@@ -27,7 +27,6 @@ import {
   RefreshCw,
   Send,
   Trash2,
-  Users,
   Video,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -1094,45 +1093,90 @@ export function WatchRoomPage() {
   const partnerCount = onlineMembers.filter((m) => m.userId !== user?.id).length;
 
   return (
-    <div className="flex flex-col w-full max-w-full min-h-[calc(100vh-4rem)] lg:h-[calc(100vh-4rem)] overflow-x-hidden lg:overflow-hidden">
-      {/* Slim Room Header */}
-      <div className="shrink-0 w-full flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 px-3 sm:px-5 py-2.5 border-b border-pink-300/12 bg-[#0d0812]/92 backdrop-blur-md">
-        <div className="flex items-center gap-2.5 sm:gap-3 flex-1 min-w-[180px]">
+    <div className="flex flex-col w-full max-w-full min-h-[calc(100vh-4rem)] lg:h-[calc(100vh-4rem)] bg-[#09090d] text-zinc-100 overflow-x-hidden lg:overflow-hidden">
+      {/* Slim Single-Row Header (h-14, px-4) */}
+      <header className="shrink-0 h-14 px-3 sm:px-4 w-full flex items-center justify-between gap-2 sm:gap-3 border-b border-white/[0.08] bg-[#111118]/80 backdrop-blur-md">
+        {/* Left: Back + Room Title + Copyable Invite Code */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <Link
             to="/dashboard"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 text-[#cbbcd6] hover:text-white hover:border-pink-300/35 transition-colors"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:text-white hover:bg-white/[0.07] transition-colors"
             aria-label="Back to dashboard"
           >
             <ArrowLeft className="h-4 w-4" />
           </Link>
-          <div className="min-w-0 flex-1">
-            <h1 className="font-display text-lg sm:text-2xl font-semibold text-white truncate leading-tight">
-              {room.title}
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[11px] text-[#b4a3c2]">
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <span
-                  className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                    realtimeReady ? 'bg-emerald-400' : 'bg-amber-300 animate-pulse'
-                  }`}
-                />
-                {realtimeReady ? 'Live' : 'Connecting…'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                <Users className="h-3 w-3 text-pink-300 shrink-0" />
-                {partnerCount > 0 ? `${onlineMembers.length} watching` : 'Waiting for partner'}
-              </span>
-            </div>
-          </div>
+
+          <h1 className="font-display text-lg sm:text-xl font-semibold text-white truncate leading-none">
+            {room.title}
+          </h1>
+
+          <button
+            type="button"
+            onClick={() => handleCopy(room.code, 'code')}
+            title="Copy room code"
+            className="hidden sm:inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {copiedCode ? (
+              <Check className="h-3 w-3 text-emerald-400 shrink-0" />
+            ) : (
+              <Copy className="h-3 w-3 text-zinc-400 shrink-0" />
+            )}
+            {formatRoomCode(room.code)}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleCopy(inviteUrl, 'link')}
+            title="Copy invite link"
+            aria-label="Copy invite link"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] px-2 py-1 text-[11px] font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {copiedLink ? (
+              <Check className="h-3 w-3 text-emerald-400 shrink-0" />
+            ) : (
+              <Link2 className="h-3 w-3 text-zinc-400 shrink-0" />
+            )}
+            <span className="hidden md:inline">{copiedLink ? 'Copied' : 'Invite'}</span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+        {/* Right: Partner Presence + Video Call + Hide/Show Chat */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Live Partner Presence Dot */}
+          <div
+            title={
+              partnerCount > 0
+                ? `${onlineMembers.length} watching live`
+                : realtimeReady
+                ? 'Waiting for partner'
+                : 'Connecting…'
+            }
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-zinc-300 whitespace-nowrap"
+          >
+            <span
+              className={`h-2 w-2 rounded-full shrink-0 ${
+                partnerCount > 0
+                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]'
+                  : realtimeReady
+                  ? 'bg-zinc-500'
+                  : 'bg-amber-400 animate-pulse'
+              }`}
+            />
+            <span className="hidden xl:inline">
+              {partnerCount > 0
+                ? `${onlineMembers.length} online`
+                : realtimeReady
+                ? 'Waiting'
+                : 'Connecting'}
+            </span>
+          </div>
+
+          {/* Video Call Button */}
           {rtcCall.status === 'incoming' ? (
             <button
               type="button"
               onClick={rtcCall.joinCall}
-              className="inline-flex items-center gap-1.5 rounded-lg glow-rose-btn px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-white cursor-pointer whitespace-nowrap animate-pulse"
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-xl bg-pink-500 hover:bg-pink-400 px-3 text-xs font-semibold text-white shadow-[0_0_20px_-4px_rgba(236,72,153,0.75)] transition-colors cursor-pointer whitespace-nowrap animate-pulse"
             >
               <PhoneIncoming className="h-3.5 w-3.5 shrink-0" />
               <span>Join Call</span>
@@ -1143,10 +1187,10 @@ export function WatchRoomPage() {
               onClick={rtcCall.startCall}
               title="Start 1-on-1 video call"
               aria-label="Start Video Call"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-pink-300/30 bg-pink-500/12 hover:bg-pink-500/22 px-2.5 py-1.5 text-xs font-medium text-pink-100 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-pink-500/15 hover:border-pink-500/40 px-2.5 sm:px-3 text-xs font-medium text-zinc-200 hover:text-pink-100 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Video className="h-3.5 w-3.5 shrink-0 text-pink-300" />
-              <span className="hidden sm:inline">Start Video Call</span>
+              <Video className="h-3.5 w-3.5 shrink-0 text-pink-400" />
+              <span className="hidden sm:inline">Video Call</span>
             </button>
           ) : (
             <button
@@ -1154,56 +1198,44 @@ export function WatchRoomPage() {
               onClick={rtcCall.endCall}
               title="End video call"
               aria-label="End video call"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200 transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex h-8.5 items-center gap-1.5 rounded-xl bg-pink-500/20 border border-pink-400/45 hover:bg-pink-500/30 px-2.5 sm:px-3 text-xs font-medium text-pink-200 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span className="h-2 w-2 rounded-full bg-pink-400 animate-pulse shrink-0" />
               <span className="hidden sm:inline">
                 {rtcCall.status === 'connected' ? 'In Call' : 'Calling…'}
               </span>
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => handleCopy(room.code, 'code')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-pink-300/25 bg-pink-500/10 px-2.5 py-1.5 font-mono text-[11px] sm:text-xs font-semibold text-pink-200 hover:border-pink-300/50 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-300 shrink-0" /> : <Copy className="h-3.5 w-3.5 shrink-0" />}
-            {formatRoomCode(room.code)}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleCopy(inviteUrl, 'link')}
-            aria-label="Copy invite link"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-[#e5d9ec] hover:border-pink-300/40 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {copiedLink ? <Check className="h-3.5 w-3.5 text-emerald-300 shrink-0" /> : <Link2 className="h-3.5 w-3.5 shrink-0" />}
-            <span className="hidden sm:inline">{copiedLink ? 'Copied' : 'Invite'}</span>
-          </button>
-
+          {/* Hide / Show Chat Toggle */}
           <button
             type="button"
             onClick={() => setPanelOpen((prev) => !prev)}
-            title={panelOpen ? 'Hide side panel' : 'Show chat & room panel'}
-            aria-label={panelOpen ? 'Hide side panel' : 'Show chat & room panel'}
-            className="flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/5 text-[#e5d9ec] hover:border-pink-300/40 hover:text-pink-100 transition-colors cursor-pointer"
+            title={panelOpen ? 'Hide Chat' : 'Show Chat'}
+            aria-label={panelOpen ? 'Hide Chat' : 'Show Chat'}
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 text-xs font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
           >
             {panelOpen ? (
-              <PanelRightClose className="h-4 w-4" />
+              <>
+                <PanelRightClose className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden md:inline">Hide Chat</span>
+              </>
             ) : (
-              <PanelRightOpen className="h-4 w-4" />
+              <>
+                <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden md:inline">Show Chat</span>
+              </>
             )}
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Main Split: Max-Space Video + Collapsible Side Panel */}
-      <div className="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0 lg:overflow-hidden">
+      {/* Main Theater Split (Desktop: gap-3 p-3; Mobile: sticky aspect-video top) */}
+      <div className="flex-1 flex flex-col lg:flex-row gap-3 lg:p-3 min-w-0 min-h-0 lg:overflow-hidden">
         {/* Video Column */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#050307]">
-          {/* Video Stage */}
-          <div className="relative flex-1 min-h-[220px] sm:min-h-[300px] lg:min-h-0 aspect-video lg:aspect-auto w-full flex items-center justify-center overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 gap-2.5">
+          {/* Video Stage — Sticky aspect-video on mobile */}
+          <div className="sticky top-0 z-20 lg:static relative lg:flex-1 aspect-video lg:aspect-auto w-full lg:min-h-0 flex items-center justify-center overflow-hidden bg-black lg:rounded-2xl border-b lg:border border-white/[0.08] shadow-[0_20px_50px_-24px_rgba(0,0,0,0.95)]">
             {parsedVideo ? (
               parsedVideo.type === 'youtube' ? (
                 <YouTubeSyncPlayer
@@ -1223,17 +1255,17 @@ export function WatchRoomPage() {
                 />
               )
             ) : (
-              <div className="text-center px-6 py-12 max-w-md space-y-3">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-pink-500/12 border border-pink-300/25 text-pink-300">
-                  <Play className="h-6 w-6 fill-current ml-0.5" />
+              <div className="text-center px-6 py-10 max-w-md space-y-3">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-pink-500/12 border border-pink-400/25 text-pink-400">
+                  <Play className="h-5 w-5 fill-current ml-0.5" />
                 </div>
-                <h2 className="font-display text-3xl text-white">
+                <h2 className="font-display text-2xl sm:text-3xl text-white">
                   {isHost ? 'Drop in a video to begin' : 'Waiting for host to pick a video'}
                 </h2>
-                <p className="text-xs sm:text-sm text-[#b4a3c2] leading-relaxed">
+                <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
                   {isHost
-                    ? 'Paste a YouTube link (live play/pause/seek sync) or a Google Drive video link in the bar below.'
-                    : 'As soon as your partner pastes a YouTube or Google Drive link, it will appear right here.'}
+                    ? 'Paste a YouTube link (live play/pause/seek sync) or a Google Drive video link below.'
+                    : 'As soon as your partner loads a video, it will appear right here.'}
                 </p>
               </div>
             )}
@@ -1243,7 +1275,7 @@ export function WatchRoomPage() {
               {reactions.map((item) => (
                 <span
                   key={item.id}
-                  className="animate-heart-float absolute bottom-12 text-3xl drop-shadow-[0_4px_12px_rgba(244,114,182,0.8)]"
+                  className="animate-heart-float absolute bottom-10 text-3xl drop-shadow-[0_4px_12px_rgba(244,114,182,0.75)]"
                   style={{ left: `${item.leftPercent}%` }}
                 >
                   {item.emoji}
@@ -1252,26 +1284,25 @@ export function WatchRoomPage() {
             </div>
           </div>
 
-          {/* Slim Bottom Control / Host Change-Video Bar */}
-          <div className="shrink-0 w-full min-w-0 border-t border-pink-300/12 bg-[#0e0914]/95 px-3 sm:px-5 py-3 space-y-2.5">
-            {/* Quick controls row */}
+          {/* Sleek Control Dock beneath Player */}
+          <div className="shrink-0 w-full min-w-0 mx-auto px-3 lg:px-4 py-2.5 lg:rounded-2xl border-y lg:border border-white/[0.08] bg-[#111118]/80 backdrop-blur-md space-y-2.5">
+            {/* Status, Sync & Reactions row */}
             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 {parsedVideo?.type === 'youtube' && (
                   <>
                     <Badge tone="live" pulse className="shrink-0">
                       <Radio className="h-3 w-3 shrink-0" />
-                      YouTube Live Sync
+                      Live Sync
                     </Badge>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<RefreshCw className="h-3.5 w-3.5" />}
+                    <button
+                      type="button"
                       onClick={handleManualSync}
-                      className="shrink-0"
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] hover:bg-white/[0.08] px-2.5 text-[11px] font-medium text-zinc-200 transition-colors cursor-pointer shrink-0"
                     >
+                      <RefreshCw className="h-3 w-3 shrink-0 text-pink-400" />
                       {isHost ? 'Push Sync' : 'Sync with Host'}
-                    </Button>
+                    </button>
                   </>
                 )}
 
@@ -1282,8 +1313,8 @@ export function WatchRoomPage() {
                       Google Drive
                     </Badge>
                     {sharedTimestamp && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-pink-300/30 bg-pink-500/15 px-2.5 py-1 text-[11px] text-pink-100 max-w-full truncate">
-                        <Clock className="h-3 w-3 shrink-0" />
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-pink-400/25 bg-pink-500/10 px-2.5 py-0.5 text-[11px] text-pink-100 max-w-full truncate">
+                        <Clock className="h-3 w-3 shrink-0 text-pink-300" />
                         <span className="truncate">
                           Jump to <strong>{sharedTimestamp.label}</strong> ({sharedTimestamp.by})
                         </span>
@@ -1293,7 +1324,7 @@ export function WatchRoomPage() {
                 )}
               </div>
 
-              {/* Reactions */}
+              {/* Quick Floating Reactions */}
               <div className="flex items-center gap-1 shrink-0">
                 {['❤️', '✨', '🥹', '🍿', '🌙'].map((emoji) => (
                   <button
@@ -1301,7 +1332,7 @@ export function WatchRoomPage() {
                     type="button"
                     onClick={() => handleSendReaction(emoji)}
                     aria-label={`Send ${emoji}`}
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/6 hover:bg-pink-500/25 border border-white/10 text-sm transition-transform hover:scale-110 cursor-pointer"
+                    className="flex h-7.5 w-7.5 shrink-0 items-center justify-center rounded-full bg-white/[0.04] hover:bg-pink-500/20 border border-white/[0.06] text-sm transition-transform hover:scale-110 cursor-pointer"
                   >
                     {emoji}
                   </button>
@@ -1309,13 +1340,13 @@ export function WatchRoomPage() {
               </div>
             </div>
 
-            {/* Google Drive honesty note + manual timestamp hint */}
+            {/* Google Drive notice + manual timestamp broadcaster */}
             {parsedVideo?.type === 'drive' && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-300/22 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-100/90 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-300/15 bg-amber-500/[0.06] px-3 py-2 text-[11px] text-amber-100/85 min-w-0">
                 <p className="flex items-start gap-2 leading-relaxed min-w-0">
                   <Info className="h-3.5 w-3.5 shrink-0 text-amber-300 mt-0.5" />
                   <span className="min-w-0">
-                    Google Drive embeds cannot auto-sync play/pause across browsers due to cross-origin restrictions. Set file sharing to <strong>“Anyone with the link can view”</strong>, then use manual timestamps to stay in sync.
+                    Drive embeds can’t auto-sync across browsers. Set sharing to <strong>“Anyone with the link can view”</strong> and share timestamps below.
                   </span>
                 </p>
                 <form
@@ -1328,112 +1359,107 @@ export function WatchRoomPage() {
                     onChange={(event) => setTimestampInput(event.target.value)}
                     placeholder="12:30"
                     aria-label="Manual timestamp to share"
-                    className="w-20 min-w-0 rounded-lg bg-[#120b18] px-2.5 py-1.5 text-[11px] text-white border border-amber-300/25 focus:border-pink-400 focus:outline-none font-mono"
+                    className="w-18 min-w-0 rounded-lg bg-[#09090d] px-2.5 py-1 text-[11px] text-white border border-white/[0.1] focus:border-pink-400/60 focus:outline-none font-mono"
                   />
-                  <Button type="submit" size="sm" variant="secondary">
-                    Send Time
-                  </Button>
+                  <button
+                    type="submit"
+                    className="h-7 rounded-lg border border-white/[0.08] bg-white/[0.06] hover:bg-white/[0.12] px-2.5 text-[11px] font-medium text-zinc-100 transition-colors cursor-pointer shrink-0"
+                  >
+                    Send
+                  </button>
                 </form>
               </div>
             )}
 
-            {/* Host-only "Change Video" bar */}
+            {/* Host-only "Change Video" compact bar */}
             {isHost && (
               <form
                 onSubmit={handleChangeVideo}
-                className="space-y-1.5 w-full min-w-0"
+                className="space-y-1 w-full min-w-0"
                 noValidate
               >
-                <div className="flex flex-col sm:flex-row gap-2 w-full min-w-0">
-                  <div className="relative flex-1 min-w-0">
-                    <Video className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-pink-300/80" />
-                    <input
-                      type="url"
-                      value={videoInput}
-                      onChange={(event) => {
-                        setVideoInput(event.target.value);
-                        if (videoError) setVideoError('');
-                      }}
-                      placeholder="Paste YouTube or Google Drive link…"
-                      aria-label="YouTube or Google Drive video URL"
-                      className={`w-full min-w-0 rounded-xl bg-[#140d1c] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#847292] border focus:outline-none transition-colors ${
-                        videoError
-                          ? 'border-rose-400/70'
-                          : 'border-white/12 focus:border-pink-400/60'
-                      }`}
-                    />
-                  </div>
-                  <Button
+                <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#09090d]/85 p-1 pl-3 focus-within:border-pink-500/45 transition-colors">
+                  <Video className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+                  <input
+                    type="url"
+                    value={videoInput}
+                    onChange={(event) => {
+                      setVideoInput(event.target.value);
+                      if (videoError) setVideoError('');
+                    }}
+                    placeholder="Paste YouTube or Google Drive link…"
+                    aria-label="YouTube or Google Drive video URL"
+                    className="flex-1 min-w-0 bg-transparent py-1.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none"
+                  />
+                  <button
                     type="submit"
-                    size="sm"
-                    loading={savingVideo}
-                    className="shrink-0 w-full sm:w-auto"
+                    disabled={savingVideo}
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-pink-500 hover:bg-pink-400 px-3 text-xs font-semibold text-white disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    Load Video
-                  </Button>
+                    {savingVideo && <Loader2 className="h-3 w-3 animate-spin" />}
+                    Load
+                  </button>
                 </div>
-                {videoError ? (
-                  <p className="text-[11px] text-rose-300 leading-relaxed break-words">
-                    {videoError}
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-[#8f7da0] leading-relaxed break-words">
-                    Supports YouTube (<code className="text-pink-200/85">watch?v=</code>,{' '}
-                    <code className="text-pink-200/85">youtu.be</code>,{' '}
-                    <code className="text-pink-200/85">/embed/</code>) and Google Drive (
-                    <code className="text-pink-200/85">/file/d/FILE_ID/view</code> — set sharing to “Anyone with the link can view”).
-                  </p>
+                {videoError && (
+                  <p className="text-[11px] text-rose-300 px-1 break-words">{videoError}</p>
                 )}
               </form>
             )}
           </div>
         </div>
 
-        {/* Collapsible Side Panel (Room Info + Partner Status + Live Chat) */}
+        {/* Collapsible Right Chat Sidebar */}
         {panelOpen && (
-          <aside className="w-full lg:w-[320px] xl:w-[360px] shrink-0 flex flex-col border-t lg:border-t-0 lg:border-l border-pink-300/12 bg-[#0e0914] h-[340px] lg:h-auto min-h-0">
-            {/* Compact Partner & Room Card */}
-            <div className="shrink-0 p-3.5 border-b border-white/8 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-white">In this room</span>
-                <span className="text-[11px] text-pink-200 font-mono">
+          <aside className="w-full lg:w-[340px] xl:w-[360px] shrink-0 flex flex-col lg:rounded-2xl border-t lg:border border-white/[0.08] bg-[#111118]/80 backdrop-blur-md min-h-[380px] flex-1 lg:flex-none lg:h-full overflow-hidden">
+            {/* Compact Sidebar Header: Mobile Code + Online Pills */}
+            <div className="shrink-0 px-3.5 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-semibold text-zinc-100">Chat</span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-400">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      partnerCount > 0 ? 'bg-pink-400' : 'bg-zinc-500'
+                    }`}
+                  />
                   {onlineMembers.length || 1} online
                 </span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+
+              <div className="flex items-center gap-1.5 shrink-0">
                 {onlineMembers.length > 0 ? (
-                  onlineMembers.map((member) => (
-                    <span
-                      key={member.userId}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-white/6 border border-white/10 px-2.5 py-1 text-[11px] text-[#e5d9ec]"
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      {member.username}
-                      {member.isHost && (
-                        <span className="text-[10px] text-pink-300">(Host)</span>
-                      )}
-                    </span>
-                  ))
-                ) : (
-                  <span className="text-[11px] text-[#9b87aa]">
-                    Share code <strong className="text-pink-200">{room.code}</strong> to invite your partner.
+                  <span className="text-[11px] text-zinc-400 truncate max-w-[140px]">
+                    {onlineMembers.map((m) => m.username).join(', ')}
                   </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(room.code, 'code')}
+                    className="sm:hidden inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-300 cursor-pointer"
+                  >
+                    <Copy className="h-2.5 w-2.5" />
+                    {room.code}
+                  </button>
                 )}
               </div>
             </div>
 
             {/* Live Chat Stream */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 min-h-0">
+            <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3 min-h-0">
               {chatError && (
-                <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-400/30 rounded-xl p-2.5">
+                <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-400/25 rounded-xl p-2.5">
                   {chatError}
                 </p>
               )}
 
               {messages.length === 0 ? (
-                <p className="text-xs text-center text-[#9b87aa] py-8">
-                  No messages yet. Say hello to your partner.
-                </p>
+                <div className="h-full flex flex-col items-center justify-center text-center px-4 py-10 space-y-1.5">
+                  <p className="text-xs font-medium text-zinc-400">
+                    Quiet room for now.
+                  </p>
+                  <p className="text-[11px] text-zinc-500">
+                    Send a message or record a voice note to start talking.
+                  </p>
+                </div>
               ) : (
                 (() => {
                   const latestMyMessageId = [...messages]
@@ -1449,22 +1475,29 @@ export function WatchRoomPage() {
                     return (
                       <div
                         key={msg.id}
-                        className={`flex flex-col gap-0.5 ${
+                        className={`flex flex-col gap-1 ${
                           isMe ? 'items-end' : 'items-start'
                         }`}
                       >
-                        <span className="text-[10px] text-[#9482a3] px-1">
-                          {isMe ? 'You' : msg.sender_name} ·{' '}
-                          {new Date(msg.created_at).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
+                        <div className="flex items-center gap-1.5 px-1 text-[10px] text-zinc-500">
+                          {!isMe && (
+                            <span className="font-medium text-zinc-400">
+                              {msg.sender_name}
+                            </span>
+                          )}
+                          <span>
+                            {new Date(msg.created_at).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+
                         <div
-                          className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm leading-relaxed break-words ${
+                          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed break-words ${
                             isMe
-                              ? 'bg-gradient-to-br from-pink-500/85 to-rose-700/85 text-white rounded-br-sm'
-                              : 'bg-[#1f152b] text-[#efe4f5] border border-white/8 rounded-bl-sm'
+                              ? 'bg-pink-500/90 text-white rounded-br-md shadow-[0_6px_20px_-8px_rgba(236,72,153,0.55)]'
+                              : 'bg-white/[0.06] text-zinc-100 border border-white/[0.07] rounded-bl-md'
                           }`}
                         >
                           {isAudio && msg.audio_url ? (
@@ -1477,16 +1510,17 @@ export function WatchRoomPage() {
                             msg.body
                           )}
                         </div>
+
                         {isLatestMine && (
-                          <span className="inline-flex items-center gap-1 px-1 text-[10px] text-[#9d8aaa]">
+                          <span className="inline-flex items-center gap-1 px-1 text-[10px] text-zinc-500">
                             {msg.seen_at ? (
                               <>
-                                <CheckCheck className="h-3 w-3 text-pink-300" />
-                                <span className="text-pink-200/90">Seen</span>
+                                <CheckCheck className="h-3 w-3 text-pink-400" />
+                                <span className="text-pink-300/90">Seen</span>
                               </>
                             ) : (
                               <>
-                                <Check className="h-3 w-3 text-[#8e7ca0]" />
+                                <Check className="h-3 w-3 text-zinc-500" />
                                 <span>Sent</span>
                               </>
                             )}
@@ -1500,108 +1534,111 @@ export function WatchRoomPage() {
               <div ref={chatEndRef} />
             </div>
 
-            {/* Typing Indicator Pill */}
-            {typingPartner && (
-              <div className="shrink-0 px-3.5 pb-1.5">
-                <div className="inline-flex items-center gap-2 rounded-full border border-pink-300/20 bg-pink-500/10 px-3 py-1 text-[11px] text-pink-200">
-                  <span className="inline-flex items-center gap-0.5" aria-hidden="true">
-                    <span className="h-1.5 w-1.5 rounded-full bg-pink-300 animate-bounce [animation-delay:0ms]" />
-                    <span className="h-1.5 w-1.5 rounded-full bg-pink-300 animate-bounce [animation-delay:150ms]" />
-                    <span className="h-1.5 w-1.5 rounded-full bg-pink-300 animate-bounce [animation-delay:300ms]" />
-                  </span>
-                  <span>{typingPartner} is typing…</span>
-                </div>
+            {/* Bottom Dock: Fixed-height Typing Slot (zero layout jump) + Unified Pill Bar */}
+            <div className="shrink-0 px-3 pt-1 pb-3 border-t border-white/[0.06] bg-[#0e0e14]/60">
+              {/* Fixed-height typing indicator row prevents message list jump */}
+              <div className="h-6 flex items-center px-1">
+                {typingPartner && (
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.05] border border-white/[0.06] px-2.5 py-0.5 text-[10px] text-zinc-300 animate-fade-up">
+                    <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                      <span className="h-1 w-1 rounded-full bg-pink-400 animate-bounce [animation-delay:0ms]" />
+                      <span className="h-1 w-1 rounded-full bg-pink-400 animate-bounce [animation-delay:150ms]" />
+                      <span className="h-1 w-1 rounded-full bg-pink-400 animate-bounce [animation-delay:300ms]" />
+                    </span>
+                    <span>{typingPartner} is typing…</span>
+                  </div>
+                )}
               </div>
-            )}
 
-            {/* Chat Composer / Voice Recorder */}
-            {isRecording || recordedClip || uploadingVoice ? (
-              <div className="shrink-0 p-3 border-t border-white/8 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleCancelVoice}
-                  disabled={uploadingVoice}
-                  aria-label="Cancel voice note"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-[#cbbcd6] hover:border-rose-400/45 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-45 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+              {/* Unified Rounded Pill Bar (Voice Recorder OR Input + Mic + Send) */}
+              {isRecording || recordedClip || uploadingVoice ? (
+                <div className="flex items-center gap-1.5 rounded-2xl border border-pink-400/35 bg-[#09090d]/90 p-1.5">
+                  <button
+                    type="button"
+                    onClick={handleCancelVoice}
+                    disabled={uploadingVoice}
+                    aria-label="Cancel voice note"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-400 hover:text-rose-300 hover:bg-rose-500/15 disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
 
-                <div className="flex-1 min-w-0 flex items-center justify-between gap-2 rounded-xl border border-pink-300/25 bg-pink-500/10 px-3 py-2.5 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        uploadingVoice
-                          ? 'bg-amber-300 animate-pulse'
+                  <div className="flex-1 min-w-0 flex items-center justify-between gap-2 px-1.5 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          uploadingVoice
+                            ? 'bg-amber-300 animate-pulse'
+                            : isRecording
+                            ? 'bg-pink-500 animate-pulse'
+                            : 'bg-pink-400'
+                        }`}
+                      />
+                      <span className="truncate text-zinc-200 font-medium">
+                        {uploadingVoice
+                          ? 'Sending…'
                           : isRecording
-                          ? 'bg-rose-400 animate-pulse'
-                          : 'bg-pink-300'
-                      }`}
-                    />
-                    <span className="truncate text-pink-100 font-medium">
-                      {uploadingVoice
-                        ? 'Sending voice note…'
-                        : isRecording
-                        ? 'Recording…'
-                        : 'Ready to send'}
+                          ? 'Recording'
+                          : 'Voice note ready'}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] text-pink-300 shrink-0">
+                      {formatDurationFromSeconds(recordedClip?.durationSec ?? recordingSec)} / 01:00
                     </span>
                   </div>
-                  <span className="font-mono text-[11px] text-pink-200 shrink-0">
-                    {formatDurationFromSeconds(recordedClip?.durationSec ?? recordingSec)} / 01:00
-                  </span>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={handleSendVoice}
-                  disabled={uploadingVoice}
-                  aria-label="Send voice note"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl glow-rose-btn text-white disabled:opacity-45 cursor-pointer"
+                  <button
+                    type="button"
+                    onClick={handleSendVoice}
+                    disabled={uploadingVoice}
+                    aria-label="Send voice note"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-pink-500 hover:bg-pink-400 text-white disabled:opacity-45 transition-colors cursor-pointer"
+                  >
+                    {uploadingVoice ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              ) : (
+                <form
+                  onSubmit={handleSendChat}
+                  className="flex items-center gap-1.5 rounded-2xl border border-white/[0.08] bg-[#09090d]/90 p-1.5 focus-within:border-pink-500/45 transition-colors"
                 >
-                  {uploadingVoice ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            ) : (
-              <form
-                onSubmit={handleSendChat}
-                className="shrink-0 p-3 border-t border-white/8 flex items-center gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={handleStartRecording}
-                  title="Record voice note (max 60s)"
-                  aria-label="Record voice note"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-[#cbbcd6] hover:border-pink-300/45 hover:bg-pink-500/15 hover:text-pink-100 transition-colors cursor-pointer"
-                >
-                  <Mic className="h-4 w-4" />
-                </button>
-                <input
-                  type="text"
-                  value={chatInput}
-                  onChange={(event) => handleChatInputChange(event.target.value)}
-                  placeholder="Write a message…"
-                  aria-label="Send chat message"
-                  maxLength={500}
-                  className="flex-1 min-w-0 rounded-xl bg-[#140d1c] px-3.5 py-2.5 text-xs sm:text-sm text-white placeholder:text-[#7f6d8f] border border-white/12 focus:border-pink-400/60 focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={sendingChat || !chatInput.trim()}
-                  aria-label="Send message"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl glow-rose-btn text-white disabled:opacity-45 cursor-pointer"
-                >
-                  {sendingChat ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                </button>
-              </form>
-            )}
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={(event) => handleChatInputChange(event.target.value)}
+                    placeholder="Message your partner…"
+                    aria-label="Send chat message"
+                    maxLength={500}
+                    className="flex-1 min-w-0 bg-transparent pl-2.5 pr-1 py-1.5 text-[13px] text-white placeholder:text-zinc-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleStartRecording}
+                    title="Record voice note (max 60s)"
+                    aria-label="Record voice note"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-400 hover:text-pink-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={sendingChat || !chatInput.trim()}
+                    aria-label="Send message"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-pink-500 hover:bg-pink-400 text-white disabled:bg-white/[0.06] disabled:text-zinc-500 transition-colors cursor-pointer"
+                  >
+                    {sendingChat ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                  </button>
+                </form>
+              )}
+            </div>
           </aside>
         )}
       </div>

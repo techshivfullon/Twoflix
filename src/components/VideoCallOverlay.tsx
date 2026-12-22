@@ -180,7 +180,7 @@ export function VideoCallOverlay({
   // Show lightweight error toast card if idle with a media permission error
   if (status === 'idle' && error) {
     return (
-      <div className="fixed bottom-4 left-4 z-50 w-[min(320px,calc(100vw-2rem))] surface-glass rounded-2xl border border-rose-400/35 p-3.5 shadow-[0_20px_50px_-15px_rgba(0,0,0,0.85)] animate-fade-up">
+      <div className="fixed top-[132px] left-4 z-50 w-[min(320px,calc(100vw-2rem))] rounded-2xl bg-[#111118]/92 backdrop-blur-xl border border-rose-400/30 p-3.5 shadow-[0_24px_50px_-15px_rgba(0,0,0,0.85)] animate-fade-up">
         <div className="flex items-start gap-2.5 text-xs text-rose-100">
           <AlertCircle className="h-4 w-4 shrink-0 text-rose-300 mt-0.5" />
           <p className="flex-1 leading-relaxed">{error}</p>
@@ -188,7 +188,7 @@ export function VideoCallOverlay({
             type="button"
             onClick={onDismissError}
             aria-label="Dismiss error"
-            className="p-0.5 text-rose-200/75 hover:text-white cursor-pointer"
+            className="p-0.5 text-zinc-400 hover:text-white cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -223,8 +223,8 @@ export function VideoCallOverlay({
     <div
       ref={cardRef}
       style={stylePos}
-      className={`fixed z-50 w-[min(310px,calc(100vw-1.5rem))] sm:w-[330px] rounded-2xl overflow-hidden surface-glass border border-pink-300/25 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.9),0_0_32px_-14px_rgba(244,114,182,0.4)] animate-fade-up ${
-        position ? '' : 'bottom-4 left-3 sm:left-5'
+      className={`fixed z-50 w-[min(288px,calc(100vw-1.5rem))] sm:w-[308px] rounded-2xl overflow-hidden bg-[#111118]/92 backdrop-blur-xl border border-white/[0.08] shadow-[0_24px_60px_-16px_rgba(0,0,0,0.92)] animate-fade-up ${
+        position ? '' : 'top-[132px] left-3 sm:left-5'
       }`}
     >
       {/* Draggable Header */}
@@ -233,10 +233,10 @@ export function VideoCallOverlay({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className="flex items-center justify-between gap-2 px-3 py-2 bg-[#140c1d]/95 border-b border-white/8 cursor-grab active:cursor-grabbing select-none touch-none"
+        className="flex items-center justify-between gap-2 px-3 py-2 bg-white/[0.03] border-b border-white/[0.07] cursor-grab active:cursor-grabbing select-none touch-none"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <GripHorizontal className="h-3.5 w-3.5 text-[#8f7da0] shrink-0" />
+          <GripHorizontal className="h-3.5 w-3.5 text-zinc-500 shrink-0" />
           <span
             className={`h-2 w-2 rounded-full shrink-0 ${
               status === 'connected'
@@ -246,7 +246,7 @@ export function VideoCallOverlay({
                 : 'bg-amber-300 animate-pulse'
             }`}
           />
-          <span className="text-[11px] font-medium text-[#f5eaf8] truncate">
+          <span className="text-[11px] font-medium text-zinc-100 truncate">
             {statusLabel}
           </span>
         </div>
@@ -255,14 +255,14 @@ export function VideoCallOverlay({
           onClick={onEndCall}
           onPointerDown={(e) => e.stopPropagation()}
           aria-label="Close video call"
-          className="p-1 rounded-md text-[#9e8bac] hover:text-rose-200 hover:bg-rose-500/15 cursor-pointer"
+          className="p-1 rounded-md text-zinc-400 hover:text-rose-200 hover:bg-rose-500/15 cursor-pointer"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
       {/* Video Stage: Remote + Self PiP */}
-      <div className="relative aspect-[16/10] w-full bg-[#09050e] overflow-hidden">
+      <div className="relative aspect-[16/10] w-full bg-[#09090d] overflow-hidden">
         {/* Partner Video — always mounted so srcObject & autoplay attach cleanly */}
         <video
           ref={remoteVideoRef}
@@ -368,9 +368,9 @@ export function VideoCallOverlay({
         </div>
       )}
 
-      {/* Clean Icon Controls */}
+      {/* Clean Circular Icon Controls */}
       {status !== 'incoming' && (
-        <div className="flex items-center justify-center gap-3 px-3 py-2.5 bg-[#120a1a]/95 border-t border-white/8">
+        <div className="flex items-center justify-center gap-3 px-3 py-2.5 bg-[#09090d]/85 border-t border-white/[0.07]">
           <button
             type="button"
             onClick={onToggleMic}
@@ -378,8 +378,8 @@ export function VideoCallOverlay({
             aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
             className={`flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer ${
               micEnabled
-                ? 'bg-white/8 border-white/15 text-white hover:border-pink-300/45'
-                : 'bg-rose-500/25 border-rose-400/50 text-rose-200'
+                ? 'bg-white/[0.06] border-white/[0.1] text-zinc-100 hover:bg-white/[0.12]'
+                : 'bg-rose-500/20 border-rose-400/40 text-rose-200'
             }`}
           >
             {micEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
@@ -392,8 +392,8 @@ export function VideoCallOverlay({
             aria-label={cameraEnabled ? 'Turn camera off' : 'Turn camera on'}
             className={`flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer ${
               cameraEnabled
-                ? 'bg-white/8 border-white/15 text-white hover:border-pink-300/45'
-                : 'bg-rose-500/25 border-rose-400/50 text-rose-200'
+                ? 'bg-white/[0.06] border-white/[0.1] text-zinc-100 hover:bg-white/[0.12]'
+                : 'bg-rose-500/20 border-rose-400/40 text-rose-200'
             }`}
           >
             {cameraEnabled ? (
@@ -408,7 +408,7 @@ export function VideoCallOverlay({
             onClick={onEndCall}
             title="End call"
             aria-label="End call"
-            className="flex h-9 w-12 items-center justify-center rounded-full bg-rose-600 hover:bg-rose-500 text-white shadow-[0_6px_18px_-4px_rgba(225,29,72,0.75)] transition-colors cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-rose-600 hover:bg-rose-500 text-white shadow-[0_6px_18px_-4px_rgba(225,29,72,0.75)] transition-colors cursor-pointer"
           >
             <PhoneOff className="h-4 w-4" />
           </button>
